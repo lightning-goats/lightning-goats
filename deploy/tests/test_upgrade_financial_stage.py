@@ -29,7 +29,7 @@ with patch.dict(sys.modules, {'inactive_file_transaction': support.TX}):
 
 OWNER = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
 LIMITS = {'member_percent':10,'max_sats_per_feed':100,'max_sats_per_24h':1000,
-          'max_fee_sats':2,'max_net_sats':98,'max_new_per_hour':10}
+          'max_fee_sats':0,'max_net_sats':98,'max_new_per_hour':10}
 IDENTITIES = {r:{'uid':10001+i,'gid':10001+i} for i,r in enumerate(('core','membership','payout','signer'))}
 REPORT = {'accepted':True,'configuration_only':True,'candidate_limits_valid':True,
           'journals_opened':False,'credentials_loaded':False,'provider_operations':0,'services_changed':False}
@@ -65,7 +65,7 @@ def fixture():
 class FinancialBoundaries(unittest.TestCase):
     def test_explicit_limits_reject_partial_policy_bad_types_and_out_of_scope_caps(self):
         F.validate_limits(LIMITS);F.validate_limits({n:0 for n in F.LIMITS})
-        F.validate_limits(dict(LIMITS,max_fee_sats=0))
+        F.validate_limits(dict(LIMITS,max_fee_sats=2))
         invalid=[{n:v for n,v in LIMITS.items() if n!='max_net_sats'},dict(LIMITS,extra=1)]
         invalid += [dict(LIMITS,**{n:v}) for n,v in [('member_percent',True),('max_fee_sats',1.5),
             ('max_sats_per_feed','100'),('member_percent',101),('max_new_per_hour',3601),
@@ -109,7 +109,7 @@ class FinancialBoundaries(unittest.TestCase):
         expected={u+'@'+d for u in F.USERS for d in ['lightning-goats.com','lnb.bolverker.com']}|{'operator@wallet.example', 'prior@wallet.example', 'sat@lightning-goats.com'}
         self.assertEqual(set(new['payout']['policy']['operation_addresses']),expected)
         self.assertEqual(new['membership']['rewards']['operation_addresses'],new['payout']['policy']['operation_addresses'])
-        self.assertEqual(new['membership']['rewards']['minimum_fee_sats'],2)
+        self.assertEqual(new['membership']['rewards']['minimum_fee_sats'],0)
         self.assertEqual(new['membership']['rewards']['maximum_net_sats'],98)
         self.assertEqual(new['payout']['policy']['max_net_sats'],98)
         self.assertEqual(new['signer']['policy']['max_net_sats'],98)
@@ -205,6 +205,10 @@ class FinancialFiles(unittest.TestCase):
         self.assertTrue(result['prepared']);self.assertFalse(result['activation_authorized']);self.assertTrue(result['backlog_review_required'])
         record=json.loads((self.destination/'PREPARED.json').read_text())
         self.assertEqual(len(record['configurations']),4);self.assertTrue(record['provider_qualification_required'])
+        self.assertEqual(record['limits']['fee_mode'], 'deduct_from_share')
+        for path, section in [('candidate-payout.toml', 'policy'), ('candidate-membership.toml', 'rewards')]:
+            candidate = tomllib.loads((self.destination / path).read_text())
+            self.assertEqual(candidate[section]['fee_mode'], 'deduct_from_share')
         self.assertFalse((self.destination/'INCOMPLETE').exists());self.assertEqual(len(self.calls),1);self.unchanged()
         for role in self.paths:
             self.assertEqual(tomllib.loads((self.destination/('original-'+role+'.toml')).read_text()),self.original[role])
@@ -219,6 +223,9 @@ class FinancialFiles(unittest.TestCase):
                 self.assertTrue((self.destination/'INCOMPLETE').exists());self.assertFalse((self.destination/'PREPARED.json').exists());self.unchanged()
 
     def test_untrusted_checker_or_allocation_mismatch_refuses_before_creation(self):
+        for limits in [dict(LIMITS, max_fee_sats=2), dict(LIMITS, fee_mode='fixed_allowance')]:
+            with self.assertRaises(ValueError):
+                F.prepare(self.destination, self.validator, self.digest, limits)
         with self.assertRaises(ValueError):F.prepare(self.destination,self.validator,'0'*64,LIMITS)
         self.assertFalse(self.destination.exists());self.assertEqual(self.calls,[])
         with patch.object(F,'observed_allocation',side_effect=ValueError('stored allocation mismatch')):

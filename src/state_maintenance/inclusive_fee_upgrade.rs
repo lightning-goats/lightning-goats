@@ -1,4 +1,4 @@
-//! Strict payout-schema-8 -> 15 additive comparison of separate four-journal images.
+//! Strict additive comparison of separate four-journal images after payout schema upgrades.
 //! It does not migrate a journal, restore state or authorize service resumption.
 use std::{collections::BTreeMap, path::Path};
 
@@ -8,7 +8,7 @@ use sqlx::sqlite::SqliteConnectOptions;
 use super::{Manifest, Operator, Policy, Role, database, files, legacy::rows};
 
 use super::contact_upgrade::{Definition, catalog};
-const FEE_TABLES: [&str; 13] = [
+const FEE_TABLES: [&str; 18] = [
     "payout_fee_observations",
     "payout_fee_probe_intents",
     "payout_fee_probe_callbacks",
@@ -22,6 +22,11 @@ const FEE_TABLES: [&str; 13] = [
     "payout_operator_invoices",
     "payout_operator_allocations",
     "payout_fee_probe_duplicates",
+    "payout_replacement_intents",
+    "payout_replacement_callbacks",
+    "payout_replacement_invoices",
+    "payout_replacement_decisions",
+    "payout_replacement_retirements",
 ];
 pub(super) async fn private_catalog() -> Result<BTreeMap<String, Definition>> {
     // Static schema definitions only. No payment, private envelope, journal or
@@ -49,6 +54,14 @@ pub(super) async fn private_catalog() -> Result<BTreeMap<String, Definition>> {
                             | "trigger:forbid_member_ecash_invoice"
                             | "trigger:forbid_member_ecash_fee_probe"
                             | "trigger:forbid_member_ecash_invoice_closure"
+                            | "trigger:payout_intent_excludes_replacement"
+                            | "trigger:payout_probe_excludes_replacement"
+                            | "trigger:payout_invoice_hash_excludes_replacement"
+                            | "trigger:payout_probe_hash_excludes_replacement"
+                            | "view:payout_all_invoice_intents"
+                            | "view:payout_all_callback_requests"
+                            | "view:payout_all_invoices"
+                            | "view:payout_selected_replacements"
                     )
             })
             .collect())
@@ -239,7 +252,25 @@ mod tests {
         .execute(&payout)
         .await
         .unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER payout_intent_excludes_replacement;
+            DROP TRIGGER payout_probe_excludes_replacement;
+            DROP TRIGGER payout_invoice_hash_excludes_replacement;
+            DROP TRIGGER payout_probe_hash_excludes_replacement;
+            DROP VIEW payout_all_invoice_intents;
+            DROP VIEW payout_all_callback_requests;
+            DROP VIEW payout_all_invoices;
+            DROP VIEW payout_selected_replacements;",
+        )
+        .execute(&payout)
+        .await
+        .unwrap();
         for table in [
+            "payout_replacement_retirements",
+            "payout_replacement_decisions",
+            "payout_replacement_invoices",
+            "payout_replacement_callbacks",
+            "payout_replacement_intents",
             "payout_operator_ecash_status",
             "member_ecash_ready",
             "payout_operator_methods",

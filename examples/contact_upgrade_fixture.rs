@@ -16,7 +16,7 @@ use std::{os::unix::fs::MetadataExt as _, path::Path, time::Duration};
 const GUARD: &str = "/run/lightning-goats-contact-fixture/ALLOW";
 const ATTESTATION: &[u8] = b"LIGHTNING_GOATS_DISPOSABLE_CONTACT_UPGRADE_CI_v1\n";
 const DATABASE: &str = "/var/lib/lightning-goats/lightning-goats.db";
-const CURRENT_CORE_SCHEMA: usize = 41;
+const CURRENT_CORE_SCHEMA: usize = 42;
 
 fn isolated_fixture() -> Result<u32> {
     let uid = std::fs::metadata("/proc/self")?.uid();
@@ -351,22 +351,32 @@ async fn strip_empty_inclusive_fee_schema(uid: u32) -> Result<()> {
                 .busy_timeout(Duration::from_secs(5)),
         )
         .await?;
+    strip_inclusive_fee_fixture(&pool).await?;
+    pool.close().await;
+    println!(
+        "{}",
+        serde_json::json!({"synthetic":true,"payout_schema":8,"grants":0,"production_supported":false})
+    );
+    Ok(())
+}
+
+async fn strip_inclusive_fee_fixture(pool: &sqlx::SqlitePool) -> Result<()> {
     let engine: String = sqlx::query_scalar("SELECT sqlite_version()")
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await?;
     if engine != "3.54.1" {
         bail!("wrong native fee fixture engine");
     }
     let migrations = sqlx::migrate!("./payout-migrations");
     if migrations.iter().map(|m| m.version).collect::<Vec<_>>()
-        != [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+        != [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     {
         bail!("unqualified fixture payout schema");
     }
     let rows = sqlx::query(
-        "SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version LIMIT 15",
+        "SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version LIMIT 16",
     )
-    .fetch_all(&pool)
+    .fetch_all(pool)
     .await?;
     if rows.len() != migrations.iter().count() {
         bail!("exact current synthetic payout schema required");
@@ -380,7 +390,7 @@ async fn strip_empty_inclusive_fee_schema(uid: u32) -> Result<()> {
         }
     }
     if sqlx::query("PRAGMA foreign_key_check")
-        .fetch_optional(&pool)
+        .fetch_optional(pool)
         .await?
         .is_some()
     {
@@ -394,11 +404,22 @@ async fn strip_empty_inclusive_fee_schema(uid: u32) -> Result<()> {
         bail!("only an empty synthetic payout journal may be transformed");
     }
     sqlx::raw_sql(
-        "DROP TRIGGER bind_member_ecash_destination; DROP TRIGGER forbid_member_ecash_invoice; DROP TRIGGER forbid_member_ecash_invoice_closure; DROP TRIGGER check_operator_invoice_method; DROP TRIGGER bind_legacy_operator_method;",
+        "DROP TRIGGER bind_member_ecash_destination; DROP TRIGGER forbid_member_ecash_invoice;
+        DROP TRIGGER forbid_member_ecash_invoice_closure; DROP TRIGGER check_operator_invoice_method;
+        DROP TRIGGER bind_legacy_operator_method; DROP TRIGGER payout_intent_excludes_replacement;
+        DROP TRIGGER payout_probe_excludes_replacement; DROP TRIGGER payout_invoice_hash_excludes_replacement;
+        DROP TRIGGER payout_probe_hash_excludes_replacement; DROP VIEW payout_all_invoice_intents;
+        DROP VIEW payout_all_callback_requests; DROP VIEW payout_all_invoices;
+        DROP VIEW payout_selected_replacements;",
     )
     .execute(&mut *tx)
     .await?;
     for table in [
+        "payout_replacement_retirements",
+        "payout_replacement_decisions",
+        "payout_replacement_invoices",
+        "payout_replacement_callbacks",
+        "payout_replacement_intents",
         "member_ecash_ready",
         "payout_operator_ecash_status",
         "payout_operator_methods",
@@ -423,20 +444,15 @@ async fn strip_empty_inclusive_fee_schema(uid: u32) -> Result<()> {
             .execute(&mut *tx)
             .await?;
     }
-    if sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (9,10,11,12,13,14,15)")
+    if sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (9,10,11,12,13,14,15,16)")
         .execute(&mut *tx)
         .await?
         .rows_affected()
-        != 7
+        != 8
     {
         bail!("fixture payout migration prefix changed");
     }
     tx.commit().await?;
-    pool.close().await;
-    println!(
-        "{}",
-        serde_json::json!({"synthetic":true,"payout_schema":8,"grants":0,"production_supported":false})
-    );
     Ok(())
 }
 
@@ -472,8 +488,8 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    async fn current_fixture() -> anyhow::Result<sqlx::SqlitePool> {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    async fn empty_fixture() -> anyhow::Result<sqlx::SqlitePool> {
+        Ok(sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
                 sqlx::sqlite::SqliteConnectOptions::new()
@@ -481,9 +497,48 @@ mod tests {
                     .foreign_keys(true)
                     .pragma("trusted_schema", "OFF"),
             )
-            .await?;
+            .await?)
+    }
+
+    async fn current_fixture() -> anyhow::Result<sqlx::SqlitePool> {
+        let pool = empty_fixture().await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(pool)
+    }
+
+    #[tokio::test]
+    async fn empty_current_payout_fixture_restores_exact_schema_eight() -> anyhow::Result<()> {
+        let selected = empty_fixture().await?;
+        let expected = empty_fixture().await?;
+        let mut migrations = sqlx::migrate!("./payout-migrations");
+        migrations.run(&selected).await?;
+        migrations.migrations = migrations
+            .iter()
+            .filter(|m| m.version <= 8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        migrations.run(&expected).await?;
+        super::strip_inclusive_fee_fixture(&selected).await?;
+        let schema = "SELECT type,name,sql FROM sqlite_master ORDER BY type,name";
+        assert_eq!(
+            sqlx::query_as::<_, (String, String, Option<String>)>(schema)
+                .fetch_all(&selected)
+                .await?,
+            sqlx::query_as::<_, (String, String, Option<String>)>(schema)
+                .fetch_all(&expected)
+                .await?,
+        );
+        let history = "SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version";
+        assert_eq!(
+            sqlx::query_as::<_, (i64, bool, Vec<u8>)>(history)
+                .fetch_all(&selected)
+                .await?,
+            sqlx::query_as::<_, (i64, bool, Vec<u8>)>(history)
+                .fetch_all(&expected)
+                .await?,
+        );
+        Ok(())
     }
     #[tokio::test]
     async fn unused_current_cashu_extension_can_be_stripped_and_rolled_back() -> anyhow::Result<()>

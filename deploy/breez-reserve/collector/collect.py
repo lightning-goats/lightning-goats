@@ -89,7 +89,7 @@ def collect(store, client, request_id, pinned_keys, *, observation=None):
     return True
 
 
-def payout_input_fee(client, input_keysets):
+def payout_input_rates(client):
     keysets = client.get("/v1/keysets").raise_for_status().json()["keysets"]
     rates = {}
     for item in keysets:
@@ -98,6 +98,11 @@ def payout_input_fee(client, input_keysets):
             if type(rate) is not int or rate < 0 or item["id"] in rates:
                 raise ValueError("invalid mint input fee schedule")
             rates[item["id"]] = rate
+    return rates
+
+
+def payout_input_fee(client, input_keysets):
+    rates = payout_input_rates(client)
     return (sum(rates[keyset] for keyset in input_keysets) + 999) // 1000
 
 
@@ -175,9 +180,10 @@ def split_payout_proof(store, client, secret, portion, keyset, pinned_keys, *, d
 
 def recover_payout_refund(store, client, disposition_id, keyset, pinned_keys):
     """Restore mixed-claim fee change using the original private swap outputs."""
+    funding_id = store.payout_funding_disposition(disposition_id)
     with store.write():
         if store.db.execute("SELECT 1 FROM payout_claim_refund WHERE disposition_id=?",
-                            (disposition_id,)).fetchone():
+                            (funding_id,)).fetchone():
             return
         row = store.db.execute("SELECT change_proofs FROM payout_melt_result WHERE disposition_id=?",
                                (disposition_id,)).fetchone()
@@ -199,7 +205,7 @@ def recover_payout_refund(store, client, disposition_id, keyset, pinned_keys):
             for claim, reserved in store.db.execute("""
                 SELECT claim_id,reserved_sat FROM payout_claim_allocation
                 WHERE disposition_id=? ORDER BY reserved_sat DESC,claim_id
-            """, (disposition_id,)):
+            """, (funding_id,)):
                 share = min(remaining, reserved)
                 plan.extend((claim, output) for output in prepare_outputs(share, keyset))
                 remaining -= share
@@ -215,12 +221,12 @@ def recover_payout_refund(store, client, disposition_id, keyset, pinned_keys):
     with store.write():
         # A concurrent recovery may already have committed this exact frozen plan.
         if store.db.execute("SELECT 1 FROM payout_claim_refund WHERE disposition_id=?",
-                            (disposition_id,)).fetchone():
+                            (funding_id,)).fetchone():
             return
         for claim, proofs in by_claim.items():
             store._index_outputs(claim, proofs)
             store.db.execute("INSERT INTO payout_claim_refund VALUES (?,?,?)",
-                             (disposition_id, claim, sum(p["amount"] for p in proofs)))
+                             (funding_id, claim, sum(p["amount"] for p in proofs)))
 
 
 def collect_acquisition(store, client, claim_id, evidence_digest, inputs, keyset, pinned_keys):
@@ -276,48 +282,79 @@ def project_allocations(parts):
     return allocations
 
 
+def replacement_quote(store, client, original_id, invoice_text, amount, *, verify_at_mint):
+    """Called under the payout lock before any melt has been prepared."""
+    invoice_digest = hashlib.sha256(invoice_text.encode()).hexdigest()
+    saved = store.current_replacement_quote(original_id, invoice_digest, time.time())
+    if saved is not None:
+        quote_id, fee_reserve, expiry = saved
+        if not verify_at_mint:
+            return {"quote": quote_id, "request": invoice_text, "unit": "sat", "amount": amount,
+                    "state": "UNPAID", "fee_reserve": fee_reserve, "expiry": expiry}
+        status = client.get("/v1/melt/quote/bolt11/" + escape(quote_id, safe="")).raise_for_status().json()
+    else:
+        status = client.post("/v1/melt/quote/bolt11", json={
+            "request": invoice_text, "unit": "sat",
+        }).raise_for_status().json()
+    validate_payout_fee_quote(status, invoice_text, amount)
+    terms = (status["quote"], status["fee_reserve"], status["expiry"])
+    if saved is not None and terms != saved:
+        raise ValueError("mint changed a retained payout replacement quote")
+    if saved is None:
+        store.record_replacement_quote(original_id, invoice_digest, *terms)
+    return status
+
+
+def validate_payout_fee_quote(status, invoice_text, amount):
+    quote_id = status.get("quote")
+    if (not isinstance(quote_id, str) or not quote_id.strip() or len(quote_id) > 1024
+            or any(ord(char) < 32 or ord(char) == 127 for char in quote_id)
+            or status.get("request") != invoice_text or status.get("unit") != "sat"
+            or status.get("state") != "UNPAID" or type(status.get("amount")) is not int
+            or status["amount"] != amount or type(status.get("fee_reserve")) is not int
+            or not 0 <= status["fee_reserve"] <= 2**63 - 1 or type(status.get("expiry")) is not int
+            or not time.time() < status["expiry"] <= 2**63 - 1):
+        raise ValueError("invalid payout fee quote")
+
+
 def execute_payout(store, client, request, keyset, pinned_keys):
     """Execute an authenticated payout worker request using its admitted grant evidence."""
     probe = {"quote_invoice", "amount_sat"}
     with_inputs = probe | {"feed_id", "gross_sat", "retained_allocations"}
-    if set(request) in (probe, with_inputs):
+    for_replacement = probe | {"original_payout_id", "fence_sha256"}
+    if set(request) in (probe, with_inputs, for_replacement):
         invoice_text = request["quote_invoice"]
         invoice = bolt11.decode(invoice_text)
         amount = request["amount_sat"]
         if (type(amount) is not int or not 0 < amount <= 1_000_000 or invoice.currency != "bc"
                 or invoice.amount_msat != amount * 1000 or invoice.expiry_time <= time.time()):
             raise ValueError("invalid payout fee discovery invoice")
-        status = client.post("/v1/melt/quote/bolt11", json={
-            "request": invoice_text, "unit": "sat",
-        }).raise_for_status().json()
-        if (status.get("request") != invoice_text or status.get("unit") != "sat"
-                or status.get("state") != "UNPAID" or type(status.get("amount")) is not int
-                or status["amount"] != amount or type(status.get("fee_reserve")) is not int
-                or status["fee_reserve"] < 0 or type(status.get("expiry")) is not int
-                or status["expiry"] <= time.time()):
-            raise ValueError("invalid payout fee quote")
+        if set(request) == for_replacement:
+            original_id = str(UUID(request["original_payout_id"]))
+            with payout_lock_path(store).open("ab") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                fence, original, proofs, split_fees = store.payout_replacement_inputs(
+                    original_id, request["fence_sha256"]
+                )
+                if amount > fence["reserved_sat"] or invoice.payment_hash == original["invoice_hash"]:
+                    raise ValueError("replacement quote exceeds the reserved proofs or repeats the original invoice")
+                input_fee = split_fees + payout_input_fee(client, [proof["id"] for proof in proofs])
+                status = replacement_quote(store, client, original_id, invoice_text, amount,
+                                           verify_at_mint=False)
+        else:
+            status = client.post("/v1/melt/quote/bolt11", json={
+                "request": invoice_text, "unit": "sat",
+            }).raise_for_status().json()
+            validate_payout_fee_quote(status, invoice_text, amount)
         result = {"payment_hash": invoice.payment_hash, "amount_sat": amount,
                   "routing_reserve_sat": status["fee_reserve"], "expires_at": status["expiry"]}
         if set(request) == with_inputs:
-            swap_fees = 0
-            output_keys = []
-            try:
-                selected, _ = store.payout_inputs(request["feed_id"], request["gross_sat"],
-                                                  project_allocations(request["retained_allocations"]))
-            except SplitRequired as plan:
-                selected = plan.selected
-                for secret, portion in plan.splits:
-                    if portion is None:
-                        raise ValueError("payout proof split awaiting recovery")
-                    row = store.db.execute("SELECT proof FROM collected_output WHERE secret=?", (secret,)).fetchone()
-                    fee = payout_input_fee(client, [json.loads(row[0])["id"]])
-                    if fee > portion:
-                        raise ValueError("split portion cannot cover its mint fee")
-                    swap_fees += fee
-                    output_keys.extend([keyset] * (portion - fee).bit_count())
-            keysets = [json.loads(store.db.execute("SELECT proof FROM collected_output WHERE secret=?",
-                                                   (secret,)).fetchone()[0])["id"] for secret in selected]
-            result["input_fee_sat"] = swap_fees + payout_input_fee(client, keysets + output_keys)
+            result["input_fee_sat"] = store.preview_payout_fee(
+                request["feed_id"], request["gross_sat"], project_allocations(request["retained_allocations"]),
+                keyset, payout_input_rates(client),
+            )
+        elif set(request) == for_replacement:
+            result["input_fee_sat"] = input_fee
         return result
     if set(request) == {"reconcile_operator", "invoice"}:
         feed = str(UUID(request["reconcile_operator"]))
@@ -331,6 +368,8 @@ def execute_payout(store, client, request, keyset, pinned_keys):
     if set(request) == {"reconcile_disposition", "invoice"}:
         return submit_payout(store, client, request["reconcile_disposition"], request["invoice"],
                              keyset, pinned_keys, reconcile_only=True)
+    if set(request) == {"fence_expired_disposition", "invoice"}:
+        return fence_expired_payout(store, client, request["fence_expired_disposition"], request["invoice"])
     payment_fields = {"disposition_id", "feed_id", "invoice", "payment_hash", "amount_sat",
                       "maximum_fee_sat", "retained_allocations"}
     if set(request) not in (payment_fields, payment_fields | {"operator"}) or ("operator" in request and request["operator"] is None):
@@ -350,19 +389,64 @@ def execute_payout(store, client, request, keyset, pinned_keys):
                                  operator=request.get("operator"))
             break
         except SplitRequired as plan:
-            for secret, portion in plan.splits:
-                split_payout_proof(store, client, secret, portion, keyset, pinned_keys,
-                                   disposition_id=request["disposition_id"], binding=plan.binding)
+            secret, portion = plan.splits[0]
+            split_payout_proof(store, client, secret, portion, keyset, pinned_keys,
+                               disposition_id=request["disposition_id"], binding=plan.binding)
     result = submit_payout(store, client, request["disposition_id"], request["invoice"], keyset, pinned_keys)
     if result["state"] == "PAID":
         return result
     return {"state": result["state"], "quote": result["quote"]}
 
 
+def payout_lock_path(store):
+    database = Path(store.db.execute("PRAGMA database_list").fetchone()[2])
+    return database.with_suffix(".melt.lock")
+
+
+def fence_expired_payout(store, client, disposition_id, invoice_text):
+    """Fence an expired member payout without releasing or submitting its proofs."""
+    disposition_id = str(UUID(disposition_id))
+    invoice = bolt11.decode(invoice_text)
+    invoice_digest = hashlib.sha256(invoice_text.encode()).hexdigest()
+    with payout_lock_path(store).open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        terms, proofs, split_fees = store.unquoted_payout_inputs(
+            disposition_id, invoice.payment_hash, invoice_digest
+        )
+        if (invoice.currency != "bc" or invoice.amount_msat != 1000 * terms["amount_sat"]
+                or invoice.expiry_time > time.time()):
+            raise ValueError("payout recovery requires the original expired invoice")
+        inputs_sha256 = hashlib.sha256(encode(proofs).encode()).hexdigest()
+        saved = store.payout_replacement_fence(disposition_id)
+        if saved is not None:
+            if saved["inputs_sha256"] != inputs_sha256 or saved["split_fee_sat"] != split_fees:
+                raise ValueError("fenced payout inputs changed")
+            return saved
+        points = [b_dhke.hash_to_curve(proof["secret"].encode()).format().hex() for proof in proofs]
+        if len(set(points)) != len(points):
+            raise ValueError("duplicate reserved payout proof points")
+        for start in range(0, len(points), 128):
+            batch = points[start:start + 128]
+            states = client.post("/v1/checkstate", json={"Ys": batch}).raise_for_status().json()["states"]
+            if sorted(item["Y"] for item in states) != sorted(batch) or any(
+                item["state"] != "UNSPENT" for item in states
+            ):
+                raise ValueError("exact reserved payout proofs are not all mint-confirmed unspent")
+        evidence = {
+            "disposition_id": disposition_id,
+            "payment_hash": invoice.payment_hash,
+            "invoice_digest": invoice_digest,
+            "inputs_sha256": inputs_sha256,
+            "reserved_sat": sum(proof["amount"] for proof in proofs),
+            "split_fee_sat": split_fees,
+            "observed_at": int(time.time()),
+        }
+        return store.record_payout_replacement_fence(disposition_id, evidence)
+
+
 def submit_payout(store, client, disposition_id, invoice_text, keyset, pinned_keys, *, reconcile_only=False):
     """Serialize dispatch and recovery across processes sharing this custody journal."""
-    database = Path(store.db.execute("PRAGMA database_list").fetchone()[2])
-    with database.with_suffix(".melt.lock").open("ab") as lock:
+    with payout_lock_path(store).open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return _submit_payout(store, client, disposition_id, invoice_text, keyset, pinned_keys, reconcile_only)
 
@@ -401,14 +485,21 @@ def _submit_payout(store, client, disposition_id, invoice_text, keyset, pinned_k
 
     prior = store.db.execute("SELECT quote_id FROM payout_melt WHERE disposition_id=?",
                              (disposition_id,)).fetchone()
+    funding_id = store.payout_funding_disposition(disposition_id)
     if prior is None:
         if reconcile_only:
             return {"state": "UNQUOTED"}
+        if store.payout_replacement_fence(disposition_id) is not None:
+            raise ValueError("payout invoice fenced before replacement")
         if invoice.expiry_time <= time.time():
             raise ValueError("expired payout invoice")
-        status = client.post("/v1/melt/quote/bolt11", json={
-            "request": invoice_text, "unit": "sat",
-        }).raise_for_status().json()
+        if funding_id == disposition_id:
+            status = client.post("/v1/melt/quote/bolt11", json={
+                "request": invoice_text, "unit": "sat",
+            }).raise_for_status().json()
+        else:
+            status = replacement_quote(store, client, funding_id, invoice_text, terms["amount_sat"],
+                                       verify_at_mint=True)
         quote_id = status["quote"]
         if not isinstance(quote_id, str) or not quote_id.strip():
             raise ValueError("missing mint melt quote")
@@ -471,8 +562,8 @@ def _submit_payout(store, client, disposition_id, invoice_text, keyset, pinned_k
     inputs = [json.loads(r[0]) for r in store.db.execute("""
         SELECT o.proof FROM collected_output o JOIN disposition_input i USING(secret)
         WHERE i.disposition_id=? ORDER BY o.secret
-    """, (disposition_id,))]
-    split_fees, = store.db.execute("SELECT COALESCE(SUM(fee_sat),0) FROM payout_split_cost WHERE disposition_id=?", (disposition_id,)).fetchone()
+    """, (funding_id,))]
+    split_fees, = store.db.execute("SELECT COALESCE(SUM(fee_sat),0) FROM payout_split_cost WHERE disposition_id=?", (funding_id,)).fetchone()
     if sum(p["amount"] for p in inputs) + split_fees != terms["amount_sat"] + terms["maximum_fee_sat"]:
         raise ValueError("payout inputs differ from reserved total")
     # NUT-02 charges per input, including proofs from inactive keysets.

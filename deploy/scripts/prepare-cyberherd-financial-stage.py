@@ -36,6 +36,7 @@ U.verified_tool_identity = lambda: verified_tool_identity()
 C, Q, S, TX = U.C, U.Q, U.S, U.TX
 LIMITS = {'member_percent', 'max_sats_per_feed', 'max_sats_per_24h',
           'max_fee_sats', 'max_net_sats', 'max_new_per_hour'}
+PAYOUT_FEE_MODE = 'deduct_from_share'
 USERS = {'herd', 'dexter', 'rowan', 'cosmo', 'newton', 'nova'}
 
 
@@ -210,7 +211,10 @@ def native_validation(directory, baseline, validator, validator_fp):
 
 def prepare(directory, validator, validator_sha, limits):
     C.root()
+    limits = {'fee_mode': PAYOUT_FEE_MODE, **limits}
     validate_limits(limits)
+    if limits['fee_mode'] != PAYOUT_FEE_MODE:
+        raise ValueError('new financial candidates must deduct fees from each member share')
     C.protected(C.BASE, directory=True, private=True)
     if directory.parent != C.BASE or re.fullmatch('[A-Za-z0-9_.-]{1,128}', directory.name) is None:
         raise ValueError('new direct private upgrade-base child required')
@@ -270,11 +274,10 @@ def main():
     parser.add_argument('--validator-sha256', required=True)
     for name in sorted(LIMITS):
         parser.add_argument('--' + name.replace('_', '-'), required=True, type=int)
-    parser.add_argument('--fee-mode', choices=['fixed_allowance', 'deduct_from_share'])
+    parser.add_argument('--fee-mode', choices=[PAYOUT_FEE_MODE], default=PAYOUT_FEE_MODE)
     args = parser.parse_args()
     limits = {name: getattr(args, name) for name in LIMITS}
-    if args.fee_mode is not None:
-        limits['fee_mode'] = args.fee_mode
+    limits['fee_mode'] = args.fee_mode
     print(json.dumps(prepare(args.directory, args.validator, args.validator_sha256, limits), sort_keys=True))
 
 

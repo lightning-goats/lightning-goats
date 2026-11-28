@@ -1157,6 +1157,14 @@ async fn mixed_funding_keeps_the_consumed_claim_for_custody_verification() {
         "sqlite://{}",
         f.root.path().join("inclusive-cashu.db").display()
     );
+    verify_expired_cashu_repricing(
+        f.root.path(),
+        &inclusive,
+        &inclusive_evidence,
+        &inclusive_policy,
+        now,
+    )
+    .await;
     let journal = crate::payout::store::Store::connect(&inclusive_url, inclusive_policy.clone())
         .await
         .unwrap();
@@ -1312,6 +1320,154 @@ async fn mixed_funding_keeps_the_consumed_claim_for_custody_verification() {
             .admit_cashu(&f.plan, &qualified, now)
             .await
             .is_err()
+    );
+}
+
+async fn verify_expired_cashu_repricing(
+    root: &std::path::Path,
+    plan: &crate::cyberherd::rewards::Plan,
+    evidence: &QualifiedFunding,
+    policy: &crate::payout::store::Policy,
+    now: i64,
+) {
+    use crate::payout::store::Store;
+    let url = format!("sqlite://{}", root.join("cashu-replacement.db").display());
+    let store = Store::connect(&url, policy.clone()).await.unwrap();
+    let grant = store.admit_cashu(plan, evidence, now).await.unwrap();
+    let original = store
+        .prepare_member_invoice(grant.id, &plan.rows[0].pubkey, now, None, Some(0))
+        .await
+        .unwrap();
+    let freeze = |store: Store, id, sats: u64, at: i64, hash| async move {
+        let callback = store.freeze_request(id, None, at).await.unwrap();
+        let signed = crate::test_invoices::invoice_with_payment_hash(
+            sats * 1000,
+            callback.description_hash(),
+            std::time::Duration::from_secs(at.try_into().unwrap()),
+            hash,
+        );
+        let invoice = callback.validate_invoice(&signed, at).unwrap();
+        store.freeze_invoice(&invoice, at).await.unwrap()
+    };
+    let old = freeze(store.clone(), original.id(), 2, now + 1, [31; 32]).await;
+    let after = i64::try_from(old.expires_at()).unwrap() + 1;
+    let fence = "aa".repeat(32);
+    assert!(
+        store
+            .next_cashu_replacement(original.id(), &fence, now)
+            .await
+            .is_err()
+    );
+    let first = store
+        .next_cashu_replacement(original.id(), &fence, after)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!first.selected);
+    assert_eq!(first.intent.0.net_sats, 2);
+    let first_invoice = freeze(store.clone(), first.intent.id(), 2, after + 1, [32; 32]).await;
+    assert!(store.cashu_payout_request(first.intent.id()).await.is_err());
+    assert!(
+        !store
+            .observe_replacement_fee(&first_invoice, Some(1), after + 1)
+            .await
+            .unwrap()
+    );
+    let second = store
+        .next_cashu_replacement(original.id(), &fence, after + 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.intent.0.net_sats, 1);
+    let second_invoice = freeze(store.clone(), second.intent.id(), 1, after + 3, [33; 32]).await;
+    assert!(
+        store
+            .observe_replacement_fee(&second_invoice, Some(1), after + 3)
+            .await
+            .unwrap()
+    );
+    drop(store);
+    let reopened = Store::connect(&url, policy.clone()).await.unwrap();
+    let selected = reopened
+        .next_cashu_replacement(original.id(), &fence, after + 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(selected.selected);
+    assert_eq!(selected.intent.id(), second.intent.id());
+    let (terms, _) = reopened
+        .cashu_payout_request(selected.intent.id())
+        .await
+        .unwrap();
+    assert_eq!(
+        (terms.gross_sats, terms.amount_sat, terms.maximum_fee_sat),
+        (2, 1, 1)
+    );
+    assert_eq!(terms.payment_hash, second_invoice.payment_hash());
+    assert_eq!(
+        reopened
+            .saved_invoice(original.id())
+            .await
+            .unwrap()
+            .unwrap(),
+        old
+    );
+    assert!(
+        reopened
+            .next_cashu_replacement(original.id(), &"bb".repeat(32), after + 5)
+            .await
+            .is_err()
+    );
+    assert!(
+        reopened
+            .record_replacement_retirement(&second_invoice, after + 5)
+            .await
+            .is_err()
+    );
+    let retired_at = i64::try_from(second_invoice.expires_at()).unwrap();
+    reopened
+        .record_replacement_retirement(&second_invoice, retired_at)
+        .await
+        .unwrap();
+    reopened
+        .record_replacement_retirement(&second_invoice, retired_at)
+        .await
+        .unwrap();
+    assert!(
+        reopened
+            .cashu_payout_request(second.intent.id())
+            .await
+            .is_err()
+    );
+    drop(reopened);
+    let reopened = Store::connect(&url, policy.clone()).await.unwrap();
+    let third = reopened
+        .next_cashu_replacement(original.id(), &fence, retired_at)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!third.selected);
+    assert_ne!(third.intent.id(), second.intent.id());
+    assert_eq!(third.intent.0.net_sats, 1);
+    let invoice = freeze(
+        reopened.clone(),
+        third.intent.id(),
+        1,
+        retired_at + 1,
+        [34; 32],
+    )
+    .await;
+    assert!(
+        reopened
+            .observe_replacement_fee(&invoice, Some(1), retired_at + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .cashu_payout_request(third.intent.id())
+            .await
+            .is_ok()
     );
 }
 

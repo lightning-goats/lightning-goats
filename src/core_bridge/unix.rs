@@ -81,6 +81,8 @@ impl Role {
                     | Request::ClaimMemberEcash { .. }
                     | Request::ClaimDirectOperator { .. }
                     | Request::ClaimCashuExecution { .. }
+                    | Request::ClaimCashuReplacement { .. }
+                    | Request::RetireCashuReplacement { .. }
                     | Request::ClaimPayoutExecution { .. }
                     | Request::PayoutExecutionState { .. }
                     | Request::PayoutOutcome { .. }
@@ -485,6 +487,53 @@ async fn serve_one(
                     Response::Rejected
                 }
             }
+            Request::ClaimCashuReplacement {
+                original_id,
+                request,
+            } => {
+                if let (Some(policy), Some(collector)) = (reward_policy, &resources.collector) {
+                    match ledger
+                        .claim_cashu_replacement_execution(
+                            &request,
+                            original_id,
+                            policy,
+                            payout_execution_enabled && mode.feeder_enabled(),
+                            mode.nostr_enabled(),
+                            collector,
+                        )
+                        .await
+                    {
+                        Ok(observed_at) => Response::CashuExecutionClaim {
+                            request,
+                            observed_at,
+                        },
+                        Err(_) => Response::Rejected,
+                    }
+                } else {
+                    Response::Rejected
+                }
+            }
+            Request::RetireCashuReplacement {
+                original_id,
+                request,
+                collector_unreserved,
+            } => {
+                match ledger
+                    .retire_cashu_replacement(
+                        original_id,
+                        &request,
+                        collector_unreserved,
+                        resources.collector.as_ref(),
+                    )
+                    .await
+                {
+                    Ok(retired) => Response::CashuReplacementRetirement {
+                        disposition_id: request.disposition_id,
+                        retired,
+                    },
+                    Err(_) => Response::Rejected,
+                }
+            }
             Request::ClaimPayoutExecution { request } => match ledger
                 .claim_payout_execution(
                     &request,
@@ -880,17 +929,64 @@ impl Client {
         &self,
         original: &crate::payout::cashu::ExecutionRequest,
     ) -> Result<super::AuthenticatedCashuLease> {
-        original.validate()?;
-        match self
-            .request(&Request::ClaimCashuExecution {
+        self.cashu_lease(
+            original,
+            Request::ClaimCashuExecution {
                 request: Box::new(original.clone()),
+            },
+        )
+        .await
+    }
+
+    pub async fn claim_cashu_replacement(
+        &self,
+        original_id: uuid::Uuid,
+        replacement: &crate::payout::cashu::ExecutionRequest,
+    ) -> Result<super::AuthenticatedCashuLease> {
+        self.cashu_lease(
+            replacement,
+            Request::ClaimCashuReplacement {
+                original_id,
+                request: Box::new(replacement.clone()),
+            },
+        )
+        .await
+    }
+
+    pub async fn retire_cashu_replacement(
+        &self,
+        original_id: uuid::Uuid,
+        candidate: &crate::payout::cashu::ExecutionRequest,
+        collector_unreserved: bool,
+    ) -> Result<bool> {
+        candidate.validate()?;
+        match self
+            .request(&Request::RetireCashuReplacement {
+                original_id,
+                request: Box::new(candidate.clone()),
+                collector_unreserved,
             })
             .await?
         {
+            Response::CashuReplacementRetirement {
+                disposition_id,
+                retired,
+            } if disposition_id == candidate.disposition_id => Ok(retired),
+            _ => bail!("core rejected Cashu replacement retirement or returned another identity"),
+        }
+    }
+
+    async fn cashu_lease(
+        &self,
+        expected: &crate::payout::cashu::ExecutionRequest,
+        request: Request,
+    ) -> Result<super::AuthenticatedCashuLease> {
+        expected.validate()?;
+        match self.request(&request).await? {
             Response::CashuExecutionClaim {
                 request,
                 observed_at,
-            } if *request == *original => {
+            } if *request == *expected => {
                 let lease = super::AuthenticatedCashuLease {
                     request: *request,
                     observed_at,

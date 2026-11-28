@@ -25,6 +25,8 @@ mod invoices;
 mod outcomes;
 #[path = "store_provider.rs"]
 mod provider;
+#[path = "store_replacements.rs"]
+mod replacements;
 #[cfg(unix)]
 #[path = "store_worker.rs"]
 mod worker;
@@ -177,6 +179,11 @@ impl Store {
             "payout_callback_requests",
             "payout_invoices",
             "payout_invoice_journal",
+            "payout_replacement_intents",
+            "payout_replacement_callbacks",
+            "payout_replacement_invoices",
+            "payout_replacement_decisions",
+            "payout_replacement_retirements",
             "payout_quote_intents",
             "payout_fee_observations",
             "payout_fee_probe_intents",

@@ -19,6 +19,7 @@ pub enum Step {
     InvoiceIntent,
     InvoiceSigned,
     InvoiceSaved,
+    InvoiceRetired,
     QuoteSaved,
     FeeObserved,
     QuoteRetired,
@@ -39,6 +40,7 @@ async fn prepare_callback<F: InvoiceFetcher>(
     intent: &Intent,
     fresh: &AuthenticatedFundingPage,
     fetcher: &F,
+    required_nip57: Option<bool>,
 ) -> Result<Step> {
     let callback = store.callback_request(intent.id()).await?;
     let now = calendar::now()?;
@@ -48,10 +50,10 @@ async fn prepare_callback<F: InvoiceFetcher>(
     let request = match callback {
         Some(request) => request,
         None => {
-            let raw = if intent.uses_nostr() {
-                signer.sign(intent).await.ok()
-            } else {
-                None
+            let raw = match required_nip57 {
+                Some(true) => Some(signer.sign(intent).await?),
+                None if intent.uses_nostr() => signer.sign(intent).await.ok(),
+                _ => None,
             };
             store
                 .freeze_request(intent.id(), raw.as_deref(), calendar::now()?)
@@ -118,7 +120,11 @@ impl CashuWorker {
             let Some(socket) = &self.collector_socket else {
                 return Ok(Step::Waiting);
             };
-            if !self.store.freeze_cashu_outcomes(work.grant, socket).await? {
+            if !self
+                .store
+                .freeze_cashu_outcomes(work.grant, socket, collector_uid)
+                .await?
+            {
                 return Ok(Step::Waiting);
             }
             return Ok(Step::Outcome(
@@ -172,26 +178,39 @@ impl CashuWorker {
             let Some(socket) = &self.collector_socket else {
                 return Ok(Step::Waiting);
             };
-            // PID 1 owns the listening socket passed to the dedicated collector service.
             let limit = self
                 .store
                 .cashu_member_fee_limit(work.grant, &member, invoice.amount_sats())
                 .await?;
-            let status = super::cashu::lookup(socket, 0, &invoice, limit).await?;
+            let status = super::cashu::lookup(socket, collector_uid, &invoice, limit).await?;
+            let unquoted = matches!(status, super::cashu::CollectorResult::Unquoted);
             match status {
                 super::cashu::CollectorResult::Paid { .. } => {
-                    self.store.freeze_cashu_outcomes(work.grant, socket).await?;
+                    self.store
+                        .freeze_cashu_outcomes(work.grant, socket, collector_uid)
+                        .await?;
                     return Ok(Step::Observed);
                 }
                 super::cashu::CollectorResult::Pending { .. } => return Ok(Step::Waiting),
                 _ => {}
             }
-            if !enabled || invoice.amount_sats() > policy.max_net_sats {
+            if !enabled {
+                return Ok(Step::Waiting);
+            }
+            if u64::try_from(calendar::now()?)? >= invoice.expires_at() {
+                if unquoted && !policy.fee_mode.is_fixed() {
+                    return self
+                        .recover_expired_invoice(work.grant, &invoice, socket, collector_uid)
+                        .await;
+                }
+                return Ok(Step::Waiting);
+            }
+            if invoice.amount_sats() > policy.max_net_sats {
                 return Ok(Step::Waiting);
             }
             let (claim, payload) = self.store.cashu_payout_request(intent.id()).await?;
             let lease = self.core.claim_cashu_execution(&claim).await?;
-            super::cashu::submit(socket, 0, &lease, &payload).await?;
+            super::cashu::submit(socket, collector_uid, &lease, &payload).await?;
             return Ok(Step::Submitted);
         }
         if !enabled
@@ -235,7 +254,8 @@ impl CashuWorker {
             member: &member,
         };
         if let Some(intent) = intent {
-            return prepare_callback(&self.store, &self.signer, &intent, &fresh, &fetcher).await;
+            return prepare_callback(&self.store, &self.signer, &intent, &fresh, &fetcher, None)
+                .await;
         }
         if !policy.fee_mode.is_fixed() {
             let Some(socket) = &self.collector_socket else {
@@ -249,7 +269,7 @@ impl CashuWorker {
                 let allocations = self.store.cashu_probe_allocations(grant.id).await?;
                 let fee = super::cashu::payout_fee(
                     socket,
-                    0,
+                    collector_uid,
                     &invoice,
                     grant.request_id,
                     probe.0.net_sats,
@@ -288,5 +308,131 @@ impl CashuWorker {
             .prepare_invoice_with_reference(grant.id, &member, calendar::now()?, joining.as_ref())
             .await?;
         Ok(Step::InvoiceIntent)
+    }
+
+    async fn recover_expired_invoice(
+        &self,
+        grant_id: uuid::Uuid,
+        original: &ValidatedInvoice,
+        socket: &std::path::Path,
+        collector_uid: u32,
+    ) -> Result<Step> {
+        use super::cashu::{self, CollectorResult};
+        let policy = self.store.policy();
+        let (old_claim, _) = self
+            .store
+            .cashu_payout_request(original.intent_id())
+            .await?;
+        let fence = cashu::fence_expired_payout(socket, collector_uid, &old_claim).await?;
+        let fence_sha256 = fence.digest()?;
+        let candidate = self
+            .store
+            .next_cashu_replacement(original.intent_id(), &fence_sha256, calendar::now()?)
+            .await?;
+        let Some(candidate) = candidate else {
+            return Ok(Step::Waiting);
+        };
+        let invoice = self.store.saved_invoice(candidate.intent.id()).await?;
+
+        if candidate.selected {
+            let invoice = invoice.context("selected Cashu replacement has no invoice")?;
+            let limit = old_claim
+                .gross_sats
+                .checked_sub(invoice.amount_sats())
+                .context("replacement invoice exceeds its share")?;
+            let status = cashu::lookup(socket, collector_uid, &invoice, limit).await?;
+            match status {
+                CollectorResult::Paid { .. } => {
+                    self.store
+                        .freeze_cashu_outcomes(grant_id, socket, collector_uid)
+                        .await?;
+                    return Ok(Step::Observed);
+                }
+                CollectorResult::Pending { .. } => return Ok(Step::Waiting),
+                _ => {}
+            }
+            let now = calendar::now()?;
+            if u64::try_from(now)? >= invoice.expires_at() {
+                let (replacement, _) = self
+                    .store
+                    .cashu_payout_request(candidate.intent.id())
+                    .await?;
+                if self
+                    .core
+                    .retire_cashu_replacement(
+                        original.intent_id(),
+                        &replacement,
+                        matches!(status, CollectorResult::Unreserved),
+                    )
+                    .await?
+                {
+                    self.store
+                        .record_replacement_retirement(&invoice, calendar::now()?)
+                        .await?;
+                    return Ok(Step::InvoiceRetired);
+                }
+                return Ok(Step::Waiting);
+            }
+            if invoice.amount_sats() > policy.max_net_sats {
+                return Ok(Step::Waiting);
+            }
+            let (replacement, payload) = self
+                .store
+                .cashu_payout_request(candidate.intent.id())
+                .await?;
+            let lease = self
+                .core
+                .claim_cashu_replacement(original.intent_id(), &replacement)
+                .await?;
+            cashu::submit(socket, collector_uid, &lease, &payload).await?;
+            return Ok(Step::Submitted);
+        }
+
+        let fresh = self
+            .core
+            .payout_funding(policy.scope.epoch, grant_id, &policy.scope.owner, 0)
+            .await?;
+        if fresh.page().reservation != old_claim.reservation
+            || !fresh.page().cashu_invoice_permitted(calendar::now()?)
+            || (old_claim.nip57 && !fresh.page().nostr_enabled)
+            || candidate.intent.0.net_sats > policy.max_net_sats
+        {
+            return Ok(Step::Waiting);
+        }
+        if let Some(invoice) = invoice {
+            let fee = if u64::try_from(calendar::now()?)? >= invoice.expires_at() {
+                None
+            } else {
+                Some(
+                    cashu::replacement_fee(
+                        socket,
+                        collector_uid,
+                        &invoice,
+                        original.intent_id(),
+                        &fence_sha256,
+                    )
+                    .await?,
+                )
+            };
+            self.store
+                .observe_replacement_fee(&invoice, fee, calendar::now()?)
+                .await?;
+            return Ok(Step::FeeObserved);
+        }
+        let fetcher = MemberInvoiceFetcher {
+            reclaim: None,
+            plans: &self.plans,
+            feed: old_claim.reservation.request_id,
+            member: &old_claim.member,
+        };
+        prepare_callback(
+            &self.store,
+            &self.signer,
+            &candidate.intent,
+            &fresh,
+            &fetcher,
+            Some(old_claim.nip57),
+        )
+        .await
     }
 }

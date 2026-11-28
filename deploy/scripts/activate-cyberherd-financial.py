@@ -295,6 +295,8 @@ def plan(candidate, candidate_sha, programs, program_sha, directory,
     C.root()
     C.protected(C.BASE, directory=True, private=True)
     r = candidate_review(candidate, candidate_sha)
+    if r['limits'].get('fee_mode') != F.PAYOUT_FEE_MODE:
+        raise ValueError('new financial activations must deduct fees from each member share')
     program_review(programs, program_sha, r['baseline'])
     cutoff_binding = (completed_cutover_review(cutoff, cutoff_prepared_sha, cutoff_applied_sha, r['baseline'])
                       if cutoff is not None else None)

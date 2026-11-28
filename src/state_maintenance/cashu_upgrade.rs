@@ -39,6 +39,8 @@ pub(super) fn tables_for_core(version: i64) -> impl Iterator<Item = &'static str
     CASHU_TABLES
         .into_iter()
         .chain([
+            "cashu_payout_replacements",
+            "cashu_replacement_retirements",
             "feed_cycle_plans",
             "feed_cycle_attempts",
             "feed_cycle_allocations",
@@ -65,6 +67,7 @@ pub(super) fn tables_for_core(version: i64) -> impl Iterator<Item = &'static str
             "breez_project_invoices",
         ])
         .filter(move |name| match *name {
+            "cashu_payout_replacements" | "cashu_replacement_retirements" => version >= 42,
             "feed_cycle_plans"
             | "feed_cycle_attempts"
             | "feed_cycle_allocations"

@@ -135,7 +135,7 @@ impl Store {
         }
         let request = Request::restore(intent, raw_zap.map(str::to_owned))?;
         if let Some(row) =
-            sqlx::query("SELECT raw_zap FROM payout_callback_requests WHERE intent_id=?")
+            sqlx::query("SELECT raw_zap FROM payout_all_callback_requests WHERE intent_id=?")
                 .bind(intent_id.to_string())
                 .fetch_optional(&mut *tx)
                 .await?
@@ -147,10 +147,26 @@ impl Store {
             return Ok(request);
         }
         touch_clock(&mut tx, now).await?;
-        sqlx::query("INSERT INTO payout_callback_requests(intent_id,protocol,raw_zap,created_at) VALUES(?,?,?,?)")
-            .bind(intent_id.to_string()).bind(if raw_zap.is_some(){"nip57"}else{"ordinary"})
-            .bind(raw_zap).bind(now).execute(&mut *tx).await?;
-        invoice_stage(&mut tx, intent_id, "callback", now).await?;
+        let replacement = is_replacement(&mut tx, intent_id).await?;
+        let insert = if replacement {
+            "INSERT INTO payout_replacement_callbacks(intent_id,protocol,raw_zap,created_at) VALUES(?,?,?,?)"
+        } else {
+            "INSERT INTO payout_callback_requests(intent_id,protocol,raw_zap,created_at) VALUES(?,?,?,?)"
+        };
+        sqlx::query(insert)
+            .bind(intent_id.to_string())
+            .bind(if raw_zap.is_some() {
+                "nip57"
+            } else {
+                "ordinary"
+            })
+            .bind(raw_zap)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        if !replacement {
+            invoice_stage(&mut tx, intent_id, "callback", now).await?;
+        }
         tx.commit().await?;
         Ok(request)
     }
@@ -159,11 +175,12 @@ impl Store {
     /// happens implicitly. A saved invoice closes further callback work.
     pub async fn invoice_request(&self, intent_id: Uuid) -> Result<Request> {
         let mut tx = self.pool.begin().await?;
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_invoices WHERE intent_id=?)")
-                .bind(intent_id.to_string())
-                .fetch_one(&mut *tx)
-                .await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM payout_all_invoices WHERE intent_id=?)",
+        )
+        .bind(intent_id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
         if exists {
             bail!("outgoing invoice already frozen");
         }
@@ -196,10 +213,23 @@ impl Store {
             bail!("outgoing invoice differs from frozen callback intent");
         }
         touch_clock(&mut tx, now).await?;
-        sqlx::query("INSERT INTO payout_invoices(intent_id,payment_hash,encoded,document_json,validated_at) VALUES(?,?,?,?,?)")
-            .bind(id.to_string()).bind(invoice.payment_hash()).bind(invoice.encoded())
-            .bind(serde_json::to_string(invoice)?).bind(now).execute(&mut *tx).await?;
-        invoice_stage(&mut tx, id, "invoice", now).await?;
+        let replacement = is_replacement(&mut tx, id).await?;
+        let insert = if replacement {
+            "INSERT INTO payout_replacement_invoices(intent_id,payment_hash,encoded,document_json,validated_at) VALUES(?,?,?,?,?)"
+        } else {
+            "INSERT INTO payout_invoices(intent_id,payment_hash,encoded,document_json,validated_at) VALUES(?,?,?,?,?)"
+        };
+        sqlx::query(insert)
+            .bind(id.to_string())
+            .bind(invoice.payment_hash())
+            .bind(invoice.encoded())
+            .bind(serde_json::to_string(invoice)?)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        if !replacement {
+            invoice_stage(&mut tx, id, "invoice", now).await?;
+        }
         tx.commit().await?;
         Ok(verified)
     }
@@ -254,8 +284,10 @@ impl Store {
             .context("missing frozen payout invoice")?;
         let row = sqlx::query(
             "SELECT i.member,g.request_id,g.qualification_json,r.gross_sats,r.fee_limit_sats
-            FROM payout_invoice_intents i JOIN payout_grants g ON g.id=i.grant_id
-            JOIN payout_rows r ON r.grant_id=g.id AND r.member=i.member WHERE i.id=?",
+            FROM payout_all_invoice_intents i JOIN payout_grants g ON g.id=i.grant_id
+            JOIN payout_rows r ON r.grant_id=g.id AND r.member=i.member WHERE i.id=?
+              AND (NOT EXISTS(SELECT 1 FROM payout_replacement_intents q WHERE q.id=i.id)
+                   OR EXISTS(SELECT 1 FROM payout_selected_replacements q WHERE q.intent_id=i.id))",
         )
         .bind(intent_id.to_string())
         .fetch_one(&mut *tx)
@@ -386,7 +418,7 @@ pub(super) async fn load_intent(
     id: &str,
     owner: &str,
 ) -> Result<Intent> {
-    let row = sqlx::query("SELECT * FROM payout_invoice_intents WHERE id=?")
+    let row = sqlx::query("SELECT * FROM payout_all_invoice_intents WHERE id=?")
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
@@ -404,7 +436,7 @@ pub(super) async fn load_intent(
 async fn load_request(tx: &mut Transaction<'_, Sqlite>, id: &str, owner: &str) -> Result<Request> {
     let intent = load_intent(tx, id, owner).await?;
     let row =
-        sqlx::query("SELECT protocol,raw_zap FROM payout_callback_requests WHERE intent_id=?")
+        sqlx::query("SELECT protocol,raw_zap FROM payout_all_callback_requests WHERE intent_id=?")
             .bind(id)
             .fetch_one(&mut **tx)
             .await?;
@@ -419,7 +451,7 @@ pub(super) async fn load_invoice(
     id: Uuid,
     owner: &str,
 ) -> Result<Option<ValidatedInvoice>> {
-    let Some(row) = sqlx::query("SELECT * FROM payout_invoices WHERE intent_id=?")
+    let Some(row) = sqlx::query("SELECT * FROM payout_all_invoices WHERE intent_id=?")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await?
@@ -437,4 +469,13 @@ pub(super) async fn load_invoice(
         bail!("stored invoice contradicts its signed request");
     }
     Ok(Some(invoice))
+}
+
+async fn is_replacement(tx: &mut Transaction<'_, Sqlite>, id: Uuid) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_replacement_intents WHERE id=?)")
+            .bind(id.to_string())
+            .fetch_one(&mut **tx)
+            .await?,
+    )
 }

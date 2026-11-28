@@ -4,6 +4,7 @@ use super::{
     reward_outcomes::{budget_time, budget_usage},
     to_i64,
 };
+use crate::payout::cashu::{ExecutionRequest, ReplacementFence};
 use crate::payout::execution::{Lease, Limits, Record, Request, State};
 use anyhow::{Context, Result, bail};
 use sqlx::Row;
@@ -221,6 +222,147 @@ impl LedgerStore {
         enabled: bool,
         nostr_enabled: bool,
     ) -> Result<i64> {
+        self.bind_cashu_execution(request, policy, enabled, nostr_enabled, None)
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn claim_cashu_replacement_execution(
+        &self,
+        request: &ExecutionRequest,
+        original_id: Uuid,
+        policy: &crate::reward_funding::RewardPolicy,
+        enabled: bool,
+        nostr_enabled: bool,
+        collector: &crate::config::BreezCollectorConfig,
+    ) -> Result<i64> {
+        if !enabled || (request.nip57 && !nostr_enabled) {
+            bail!("Cashu replacement execution disabled");
+        }
+        request.validate()?;
+        let raw: String = sqlx::query_scalar("SELECT document_json FROM cashu_payout_execution_claims WHERE reservation_id=? AND member=? AND disposition_id=?")
+            .bind(request.reservation.id.to_string()).bind(&request.member).bind(original_id.to_string())
+            .fetch_one(&self.pool).await?;
+        let original: ExecutionRequest = serde_json::from_str(&raw)?;
+        let fence = crate::payout::cashu::replacement_fence(collector, &original)
+            .await?
+            .context("original Cashu payout is not fenced by the collector")?;
+        let observed_at = self
+            .bind_cashu_execution(
+                request,
+                policy,
+                enabled,
+                nostr_enabled,
+                Some((&original, &fence)),
+            )
+            .await?;
+        // Persist the only permitted successor before telling custody about it.
+        // An interrupted bind can only be retried with the same terms.
+        crate::payout::cashu::bind_replacement(collector, &original, request, &fence.digest()?)
+            .await?;
+        Ok(observed_at)
+    }
+
+    /// Retire a never-claimed replacement, or fence its exact claim at custody before retiring.
+    #[cfg(unix)]
+    pub(crate) async fn retire_cashu_replacement(
+        &self,
+        original_id: Uuid,
+        candidate: &ExecutionRequest,
+        collector_unreserved: bool,
+        collector: Option<&crate::config::BreezCollectorConfig>,
+    ) -> Result<bool> {
+        let expiry = candidate.validate()?;
+        let id = candidate.disposition_id.to_string();
+        let document = serde_json::to_string(candidate)?;
+        let known_claim: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cashu_payout_replacements c
+             JOIN cashu_payout_execution_claims o USING(reservation_id,member)
+             WHERE c.disposition_id=? AND c.document_json=? AND o.disposition_id=?
+             AND NOT EXISTS(SELECT 1 FROM cashu_replacement_retirements r WHERE r.disposition_id=c.disposition_id))",
+        )
+        .bind(&id).bind(&document).bind(original_id.to_string()).fetch_one(&self.pool).await?;
+        // Give custody the last word without holding the core writer lock across IPC.
+        let collector_fenced = if let (true, Some(collector)) = (known_claim, collector) {
+            crate::payout::cashu::retire_replacement_at_collector(collector, original_id, candidate)
+                .await?
+        } else {
+            false
+        };
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let raw: String = sqlx::query_scalar(
+            "SELECT document_json FROM cashu_payout_execution_claims
+            WHERE reservation_id=? AND member=? AND disposition_id=?",
+        )
+        .bind(candidate.reservation.id.to_string())
+        .bind(&candidate.member)
+        .bind(original_id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        let original: ExecutionRequest = serde_json::from_str(&raw)?;
+        let now = budget_time(&mut tx, true).await?;
+        if original.reservation != candidate.reservation
+            || original.gross_sats != candidate.gross_sats
+            || original.nip57 != candidate.nip57
+            || original.disposition_id == candidate.disposition_id
+            || original.payment_hash == candidate.payment_hash
+            || u64::try_from(now)? < expiry.max(original.validate()?)
+        {
+            bail!("Cashu retirement requires the exact expired member scope");
+        }
+        let scope = (
+            candidate.payment_hash.clone(),
+            candidate.reservation.id.to_string(),
+            candidate.member.clone(),
+        );
+        let saved: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT invoice_hash,reservation_id,member FROM cashu_replacement_retirements
+             WHERE disposition_id=?",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(saved) = saved {
+            if saved != scope {
+                bail!("Cashu replacement retirement changed scope");
+            }
+        } else {
+            let active: Option<String> = sqlx::query_scalar(
+                "SELECT document_json FROM cashu_payout_replacements c
+                WHERE c.reservation_id=? AND c.member=?
+                AND NOT EXISTS(SELECT 1 FROM cashu_replacement_retirements r WHERE r.disposition_id=c.disposition_id)",
+            )
+            .bind(&scope.1)
+            .bind(&scope.2)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if active.as_deref() != collector_fenced.then_some(document.as_str())
+                || (active.is_none() && !collector_unreserved)
+            {
+                return Ok(false);
+            }
+            sqlx::query("INSERT INTO cashu_replacement_retirements VALUES(?,?,?,?,?,?)")
+                .bind(id)
+                .bind(scope.0)
+                .bind(scope.1)
+                .bind(scope.2)
+                .bind(now)
+                .bind(collector_fenced)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn bind_cashu_execution(
+        &self,
+        request: &ExecutionRequest,
+        policy: &crate::reward_funding::RewardPolicy,
+        enabled: bool,
+        nostr_enabled: bool,
+        replacement: Option<(&ExecutionRequest, &ReplacementFence)>,
+    ) -> Result<i64> {
         let expiry = request.validate()?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query("SELECT * FROM reward_reservations WHERE id=?")
@@ -268,6 +410,38 @@ impl LedgerStore {
         let document = serde_json::to_string(request)?;
         let saved: Option<String> = sqlx::query_scalar("SELECT document_json FROM cashu_payout_execution_claims WHERE reservation_id=? AND member=?")
             .bind(&id).bind(&request.member).fetch_optional(&mut *tx).await?;
+        let successor: Option<(String, String)> = sqlx::query_as("SELECT document_json,fence_sha256 FROM cashu_payout_replacements c WHERE reservation_id=? AND member=?
+            AND NOT EXISTS(SELECT 1 FROM cashu_replacement_retirements r WHERE r.disposition_id=c.disposition_id)")
+            .bind(&id).bind(&request.member).fetch_optional(&mut *tx).await?;
+        if let Some((original, fence)) = replacement {
+            let raw = saved.context("missing original Cashu payout claim")?;
+            if serde_json::from_str::<ExecutionRequest>(&raw)? != *original {
+                bail!("Cashu payout original changed");
+            }
+            fence.verify(original, request, u64::try_from(now)?)?;
+            let digest = fence.digest()?;
+            match successor {
+                Some((saved, saved_digest)) if saved == document && saved_digest == digest => {}
+                Some(_) => bail!("Cashu payout already has a different replacement"),
+                None => {
+                    sqlx::query("INSERT INTO cashu_payout_replacements VALUES(?,?,?,?,?,?,?)")
+                        .bind(id)
+                        .bind(&request.member)
+                        .bind(request.disposition_id.to_string())
+                        .bind(&request.payment_hash)
+                        .bind(document)
+                        .bind(digest)
+                        .bind(now)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
+            return Ok(now);
+        }
+        if successor.is_some() {
+            bail!("original Cashu payout has been replaced");
+        }
         match saved {
             Some(old) if old != document => bail!("Cashu execution retry changed original claim"),
             Some(_) => {}
@@ -443,6 +617,21 @@ async fn validate_scope(tx: &mut Transaction<'_, Sqlite>, request: &Request) -> 
     }
     Ok(())
 }
+pub(super) async fn effective_cashu_claim(
+    tx: &mut Transaction<'_, Sqlite>,
+    reservation_id: Uuid,
+    member: &str,
+) -> Result<Option<ExecutionRequest>> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT COALESCE(r.document_json,o.document_json)
+        FROM cashu_payout_execution_claims o LEFT JOIN cashu_payout_replacements r
+          ON r.reservation_id=o.reservation_id AND r.member=o.member
+          AND NOT EXISTS(SELECT 1 FROM cashu_replacement_retirements t WHERE t.disposition_id=r.disposition_id)
+        WHERE o.reservation_id=? AND o.member=?")
+        .bind(reservation_id.to_string()).bind(member).fetch_optional(&mut **tx).await?;
+    raw.map(|document| serde_json::from_str(&document).map_err(Into::into))
+        .transpose()
+}
+
 pub(super) async fn load(
     tx: &mut Transaction<'_, Sqlite>,
     id: Uuid,
@@ -514,8 +703,11 @@ pub(super) async fn validate_outcome(
         ..
     } = &packet.row.disposition
     {
-        let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cashu_payout_execution_claims WHERE reservation_id=? AND member=? AND disposition_id=? AND invoice_hash=?)")
-            .bind(packet.header.reservation.id.to_string()).bind(&packet.row.member).bind(disposition_id.to_string()).bind(payment_hash).fetch_one(&mut **tx).await?;
+        let found = effective_cashu_claim(tx, packet.header.reservation.id, &packet.row.member)
+            .await?
+            .is_some_and(|claim| {
+                claim.disposition_id == *disposition_id && claim.payment_hash == *payment_hash
+            });
         if !found || policy.funding_source.is_strike() {
             bail!("missing original Cashu payout claim");
         }

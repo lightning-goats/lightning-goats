@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from socketserver import UnixStreamServer
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import bolt11
 import httpx
@@ -118,7 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             operation = data["operation_id"]
             signed = bolt11.decode(data["invoice"])
             self.server.sends[operation] = {"state": "settled", "operation_id": operation,
-                "amount_sat": 12, "fee_sat": 1, "preimage": self.server.destination[1], "payment_hash": signed.payment_hash}
+                "amount_sat": int(signed.amount_msat) // 1000, "fee_sat": 1,
+                "preimage": self.server.destination[1], "payment_hash": signed.payment_hash}
             self.response({"operation_id": operation, "state": "pending"})
         else:
             self.response({}, 404)
@@ -201,7 +203,8 @@ def start_mint(directory, socket, reserve, credentials, *, watchdog=False, input
 def fee_charging_handoff():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "collector"))
     from claim_store import ClaimStore
-    from collect import collect_acquisition, recover_payout_refund, execute_payout
+    from collect import collect_acquisition, recover_payout_refund, execute_payout, fence_expired_payout
+    from invoice_server import create
 
     with TemporaryDirectory(prefix="lg-handoff-") as raw:
         directory = Path(raw)
@@ -319,9 +322,84 @@ def fee_charging_handoff():
                                             keyset, {keyset: keys})
                 assert result["state"] == "PAID" and result["amount_sat"] == 12 and result["fee_sat"] == 3, result
                 assert reserve.pay_attempts == 1
-                member = store.reserve_payout(str(uuid.uuid4()), feed, "cd"*32, 14, 0,
-                    {source: {"consumed_sats": 32, "evidence_digest": evidence}})
+                expired_invoice, _ = invoice(13, memo="expired member invoice", created_at=int(time.time()) - 901)
+                expired_hash = bolt11.decode(expired_invoice).payment_hash
+                expired_digest = hashlib.sha256(expired_invoice.encode()).hexdigest()
+                original_id, replacement_id = str(uuid.uuid4()), str(uuid.uuid4())
+                member = store.reserve_payout(original_id, feed, expired_hash, 13, 1,
+                    {source: {"consumed_sats": 32, "evidence_digest": evidence}},
+                    invoice_digest=expired_digest)
                 assert sum(p["amount"] for p in member) == 14
+                assert all(wallet_state(viewer, p) == "UNSPENT" for p in member)
+                fence = fence_expired_payout(store, viewer, original_id, expired_invoice)
+                fence_digest = hashlib.sha256(encode(fence).encode()).hexdigest()
+                abandoned_invoice, _ = invoice(9, memo="expired replacement", created_at=int(time.time()) - 901)
+                abandoned = str(uuid.uuid4())
+                binding = {"bind_payout_replacement": original_id, "replacement_id": abandoned,
+                           "fence_sha256": fence_digest, "invoice": abandoned_invoice, "fee_limit_sat": 5}
+                # The core had reserved this invoice while it was still payable.
+                with patch("claim_store.time.time", return_value=bolt11.decode(abandoned_invoice).expiry_time - 1):
+                    create(binding, store, None, None, None)
+                retirement = {"retire_payout_replacement": original_id, "replacement_id": abandoned,
+                              "invoice": abandoned_invoice}
+                assert create(retirement, store, None, None, None) == {
+                    "replacement_id": abandoned, "payment_hash": bolt11.decode(abandoned_invoice).payment_hash,
+                    "retired": True,
+                }
+                assert all(wallet_state(viewer, p) == "UNSPENT" for p in member)
+                reserve.destination = invoice(9, memo="replacement member invoice")
+                recipient_invoice, _ = reserve.destination
+                recipient_hash = bolt11.decode(recipient_invoice).payment_hash
+                recipient_digest = hashlib.sha256(recipient_invoice.encode()).hexdigest()
+                preview = {"quote_invoice": recipient_invoice, "amount_sat": 9,
+                           "original_payout_id": original_id, "fence_sha256": fence_digest}
+                fee = execute_payout(store, viewer, preview, keyset, {keyset: keys})
+                assert (fee["routing_reserve_sat"], fee["input_fee_sat"]) == (4, 1)
+                quote_id, _, _ = store.current_replacement_quote(original_id, recipient_digest, time.time())
+                store.db.close()
+                store = ClaimStore(directory)
+                store.bind_payout_replacement(original_id, replacement_id, fence_digest, recipient_hash,
+                    recipient_digest, bolt11.decode(recipient_invoice).expiry_time, 9, 5)
+
+                class ReuseQuote:
+                    get = viewer.get
+
+                    def post(self, path, **kwargs):
+                        assert path != "/v1/melt/quote/bolt11", "replacement requested a second mint quote"
+                        return viewer.post(path, **kwargs)
+
+                class LostMeltResponse(ReuseQuote):
+                    def post(self, path, **kwargs):
+                        response = super().post(path, **kwargs)
+                        if path == "/v1/melt/bolt11":
+                            response.raise_for_status()
+                            raise httpx.ReadTimeout("discarded replacement melt response")
+                        return response
+
+                payout = {"disposition_id": replacement_id, "feed_id": feed,
+                          "invoice": recipient_invoice, "payment_hash": recipient_hash, "amount_sat": 9,
+                          "maximum_fee_sat": 5, "retained_allocations": request["retained_allocations"]}
+                client = ReuseQuote()
+                assert execute_payout(store, client, preview, keyset, {keyset: keys}) == fee
+                try:
+                    execute_payout(store, LostMeltResponse(), payout, keyset, {keyset: keys})
+                except httpx.ReadTimeout:
+                    pass
+                else:
+                    raise AssertionError("expected a lost replacement melt response")
+                store.db.close()
+                store = ClaimStore(directory)
+                lookup = {"reconcile_disposition": replacement_id, "invoice": recipient_invoice}
+                for _ in range(30):
+                    result = execute_payout(store, client, lookup, keyset, {keyset: keys})
+                    if result["state"] == "PAID":
+                        break
+                    time.sleep(.1)
+                assert (result["state"], result["amount_sat"], result["fee_sat"], result["quote"]) == (
+                    "PAID", 9, 2, quote_id), result
+                assert execute_payout(store, client, payout, keyset, {keyset: keys}) == result
+                assert reserve.pay_attempts == 2
+                assert all(wallet_state(viewer, p) == "SPENT" for p in member)
                 store.db.close()
             finally:
                 viewer.close()

@@ -568,7 +568,7 @@ SELECT j.* FROM jobs j LEFT JOIN payout_worker_attempts a ON a.work_key=j.work_k
         id: Uuid,
     ) -> Result<Option<super::super::invoice::Request>> {
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM payout_callback_requests WHERE intent_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM payout_all_callback_requests WHERE intent_id=?)",
         )
         .bind(id.to_string())
         .fetch_one(&self.pool)

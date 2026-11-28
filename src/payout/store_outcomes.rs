@@ -114,9 +114,22 @@ impl Store {
         &self,
         grant: Uuid,
         socket: &std::path::Path,
+        collector_uid: u32,
     ) -> Result<bool> {
-        let rows = sqlx::query("SELECT e.terms_hash,e.amount_sat,e.fee_sat,r.member,r.gross_sats,v.intent_id,g.request_id,g.plan_hash,c.reason FROM payout_rows r JOIN payout_grants g ON g.id=r.grant_id LEFT JOIN member_ecash_ready e ON e.grant_id=r.grant_id AND e.member=r.member LEFT JOIN payout_unsubmitted c ON c.grant_id=r.grant_id AND c.member=r.member LEFT JOIN payout_invoice_intents i ON i.grant_id=r.grant_id AND i.member=r.member LEFT JOIN payout_invoices v ON v.intent_id=i.id WHERE r.grant_id=? ORDER BY r.member")
-            .bind(grant.to_string()).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(
+            "SELECT e.terms_hash,e.amount_sat,e.fee_sat,r.member,r.gross_sats,
+            COALESCE(q.intent_id,v.intent_id) AS intent_id,g.request_id,g.plan_hash,c.reason
+            FROM payout_rows r JOIN payout_grants g ON g.id=r.grant_id
+            LEFT JOIN member_ecash_ready e ON e.grant_id=r.grant_id AND e.member=r.member
+            LEFT JOIN payout_unsubmitted c ON c.grant_id=r.grant_id AND c.member=r.member
+            LEFT JOIN payout_invoice_intents i ON i.grant_id=r.grant_id AND i.member=r.member
+            LEFT JOIN payout_invoices v ON v.intent_id=i.id
+            LEFT JOIN payout_selected_replacements q ON q.original_id=i.id
+            WHERE r.grant_id=? ORDER BY r.member",
+        )
+        .bind(grant.to_string())
+        .fetch_all(&self.pool)
+        .await?;
         let mut paid = std::collections::BTreeMap::new();
         for row in rows {
             if let Some(terms_hash) = row.try_get::<Option<String>, _>("terms_hash")? {
@@ -134,7 +147,7 @@ impl Store {
                 let member: String = row.try_get("member")?;
                 let receipt: Option<i64> = crate::private_ipc::request(
                     socket,
-                    0,
+                    collector_uid,
                     &serde_json::json!({
                     "reclaim_receipt":row.try_get::<String,_>("request_id")?,
                     "plan":row.try_get::<String,_>("plan_hash")?,"member":member}),
@@ -158,7 +171,8 @@ impl Store {
             let fee_limit = u64::try_from(row.try_get::<i64, _>("gross_sats")?)?
                 .checked_sub(invoice.amount_sats())
                 .context("invoice exceeds member allocation")?;
-            let receipt = crate::payout::cashu::lookup(socket, 0, &invoice, fee_limit).await?;
+            let receipt =
+                crate::payout::cashu::lookup(socket, collector_uid, &invoice, fee_limit).await?;
             let Some(fee_sats) =
                 receipt.verified_fee(invoice.payment_hash(), invoice.amount_sats(), fee_limit)?
             else {

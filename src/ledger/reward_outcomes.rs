@@ -81,10 +81,15 @@ impl LedgerStore {
                 crate::payout::outcome::VerifiedRow::from_reclaim(packet, collector).await?;
             return self.commit_verified_outcome(&verified).await;
         }
-        let raw: String = sqlx::query_scalar("SELECT document_json FROM cashu_payout_execution_claims WHERE reservation_id=? AND member=?")
-            .bind(packet.header.reservation.id.to_string()).bind(&packet.row.member).fetch_one(&mut *tx).await?;
+        super::payout_execution::validate_outcome(&mut tx, packet).await?;
+        let claim = super::payout_execution::effective_cashu_claim(
+            &mut tx,
+            packet.header.reservation.id,
+            &packet.row.member,
+        )
+        .await?
+        .context("missing original or replacement Cashu claim")?;
         tx.commit().await?;
-        let claim = serde_json::from_str(&raw)?;
         let verified =
             crate::payout::outcome::VerifiedRow::from_cashu(packet, &claim, collector).await?;
         self.commit_verified_outcome(&verified).await

@@ -1018,8 +1018,9 @@ def contact_upgrade_maintenance(launcher, root, fixture_directory, core_archive,
                 'member_ecash_execution_claims', 'private_contact_entitlements', 'private_contact_requests',
                 'private_contact_tenders', 'private_contact_cashu_receipts',
                 'feed_cycle_policy', 'feed_cycle_price', 'feed_cycles', 'feed_cycle_pending',
-                'feed_cycle_allocations', 'feed_cycle_attempts', 'feed_cycle_plans'} <= additions
-        assert len(additions) == 48
+                'feed_cycle_allocations', 'feed_cycle_attempts', 'feed_cycle_plans',
+                'cashu_payout_replacements', 'cashu_replacement_retirements'} <= additions
+        assert len(additions) == 50
         assert cashu_migrated['core']['private_contact_entitlements'] == cashu_reference['core']['private_contact_fees']
         assert all(cashu_migrated['core'][table] == 0 for table in additions - {'private_contact_entitlements'})
         assert all(cashu_reference[role] == cashu_migrated[role] for role in ('membership', 'payout', 'signer'))

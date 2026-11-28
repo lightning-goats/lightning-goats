@@ -13,14 +13,12 @@ files/PIDs. It does not read a credential, open a journal or contact a provider.
 
 All six limits are explicit operator input: member percentage, per-feeding and
 per-24-hour sats, the fixed fee field, maximum net payout and new signatures
-per hour. `--fee-mode deduct_from_share` explicitly selects variable Strike fees
-deducted from each member's gross share. In this mode the fixed fee field must be
-zero; it is not a fee ceiling, and the per-feeding/day gross limits still include
-all fees. The historical default `fixed_allowance` preserves its original fixed
-fee semantics. Nothing defaults to a nonzero spending value. All-zero review is
-supported; otherwise the allocation/admission limits must form a complete bounded
-positive policy. Zero fee ceilings remain valid. Native validation enforces the
-same limits and exact cross-role references.
+per hour. New candidates use `deduct_from_share` for both Cashu and Strike. Each
+member's gross share covers the payout and its fees. Set `--max-fee-sats 0` to
+select the variable fee policy. The per-feeding and daily limits include all fees.
+All-zero review is supported. A positive policy requires all allocation and
+admission limits. Native validation enforces the same limits and exact cross-role
+references.
 
 The fixed loopback roster must freshly report the selected stored member
 allocation and original project owner. If it differs, preparation refuses before
@@ -35,7 +33,7 @@ The authenticated launcher argument shape is:
   --validator ROOT_OWNED_CHECKER --validator-sha256 INDEPENDENT_SHA256
   --member-percent PERCENT --max-sats-per-feed SATS --max-sats-per-24h SATS
   --max-fee-sats SATS --max-net-sats SATS --max-new-per-hour COUNT
-  [--fee-mode fixed_allowance|deduct_from_share]
+  [--fee-mode deduct_from_share]
 ```
 
 This is an argument shape, not a standalone shell command. The output must be a

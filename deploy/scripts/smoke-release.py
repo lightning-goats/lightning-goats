@@ -32,6 +32,7 @@ REQUIRED = BINARIES | {
     "deploy/scripts/enable-feeding.py",
     "deploy/scripts/deploy-obs-overlay.py", "deploy/scripts/update-overlay-data.py",
     "deploy/scripts/verify-feeding-cycles.py", "migrations/0041_feeding_cycles.sql",
+    "migrations/0042_cashu_payout_replacements.sql",
     "docs/deployment/usd-feeding-cycles.md",
     "deploy/systemd/lightning-goats-display-firewall.service",
     "deploy/systemd/lightning-goats-display.service", "deploy/systemd/lightning-goats-display.timer",

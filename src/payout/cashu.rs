@@ -67,6 +67,155 @@ impl ExecutionRequest {
     }
 }
 
+/// Collector evidence for the original invoice and its still-held proofs.
+/// Field order matches the collector's canonical, sorted JSON digest.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReplacementFence {
+    pub disposition_id: uuid::Uuid,
+    pub inputs_sha256: String,
+    pub invoice_digest: String,
+    pub observed_at: u64,
+    pub payment_hash: String,
+    pub reserved_sat: u64,
+    pub split_fee_sat: u64,
+}
+
+impl ReplacementFence {
+    pub(crate) fn digest(&self) -> Result<String> {
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
+    pub(crate) fn verify(
+        &self,
+        original: &ExecutionRequest,
+        replacement: &ExecutionRequest,
+        now: u64,
+    ) -> Result<()> {
+        self.verify_original(original, now)?;
+        ensure!(
+            original.reservation == replacement.reservation
+                && original.member == replacement.member
+                && original.nip57 == replacement.nip57
+                && original.gross_sats == replacement.gross_sats
+                && original.disposition_id != replacement.disposition_id
+                && original.payment_hash != replacement.payment_hash
+                && replacement
+                    .amount_sat
+                    .checked_add(replacement.maximum_fee_sat)
+                    == Some(original.gross_sats)
+                && replacement.maximum_fee_sat >= self.split_fee_sat,
+            "Cashu replacement differs from its expired original or gross share"
+        );
+        Ok(())
+    }
+
+    fn verify_original(&self, original: &ExecutionRequest, now: u64) -> Result<()> {
+        crate::nostr_event::validate_hex(&self.inputs_sha256, 32)?;
+        ensure!(
+            self.disposition_id == original.disposition_id
+                && self.payment_hash == original.payment_hash
+                && self.invoice_digest == hex::encode(Sha256::digest(original.invoice.as_bytes()))
+                && self.observed_at >= original.validate()?
+                && self.observed_at <= now
+                && self.reserved_sat > 0
+                && self.reserved_sat.checked_add(self.split_fee_sat) == Some(original.gross_sats)
+                && original.amount_sat.checked_add(original.maximum_fee_sat)
+                    == Some(original.gross_sats),
+            "collector proof fence differs from the original expired Cashu payout"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+pub(crate) async fn fence_expired_payout(
+    socket: &std::path::Path,
+    peer_uid: u32,
+    original: &ExecutionRequest,
+) -> Result<ReplacementFence> {
+    let payload = serde_json::json!({"fence_expired_disposition": original.disposition_id, "invoice": original.invoice});
+    let fence: ReplacementFence =
+        crate::private_ipc::request(socket, peer_uid, &payload, 65536, 30).await?;
+    fence.verify_original(original, u64::try_from(crate::cyberherd::calendar::now()?)?)?;
+    Ok(fence)
+}
+
+#[cfg(unix)]
+pub(crate) async fn replacement_fence(
+    collector: &crate::config::BreezCollectorConfig,
+    original: &ExecutionRequest,
+) -> Result<Option<ReplacementFence>> {
+    let payload = serde_json::json!({
+        "payout_replacement_evidence": original.disposition_id,
+        "invoice_digest": hex::encode(Sha256::digest(original.invoice.as_bytes())),
+        "payment_hash": original.payment_hash,
+    });
+    crate::private_ipc::request(&collector.socket, collector.peer_uid, &payload, 65536, 6).await
+}
+
+#[cfg(unix)]
+pub(crate) async fn bind_replacement(
+    collector: &crate::config::BreezCollectorConfig,
+    original: &ExecutionRequest,
+    replacement: &ExecutionRequest,
+    fence_sha256: &str,
+) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Binding {
+        original_id: uuid::Uuid,
+        replacement_id: uuid::Uuid,
+        payment_hash: String,
+    }
+    let payload = serde_json::json!({
+        "bind_payout_replacement": original.disposition_id,
+        "replacement_id": replacement.disposition_id,
+        "fence_sha256": fence_sha256,
+        "invoice": replacement.invoice,
+        "fee_limit_sat": replacement.maximum_fee_sat,
+    });
+    let reply: Binding =
+        crate::private_ipc::request(&collector.socket, collector.peer_uid, &payload, 65536, 6)
+            .await?;
+    ensure!(
+        reply.original_id == original.disposition_id
+            && reply.replacement_id == replacement.disposition_id
+            && reply.payment_hash == replacement.payment_hash,
+        "collector bound different replacement terms"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) async fn retire_replacement_at_collector(
+    collector: &crate::config::BreezCollectorConfig,
+    original_id: uuid::Uuid,
+    candidate: &ExecutionRequest,
+) -> Result<bool> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Retirement {
+        replacement_id: uuid::Uuid,
+        payment_hash: String,
+        retired: bool,
+    }
+    let payload = serde_json::json!({
+        "retire_payout_replacement": original_id,
+        "replacement_id": candidate.disposition_id,
+        "invoice": candidate.invoice,
+    });
+    let reply: Retirement =
+        crate::private_ipc::request(&collector.socket, collector.peer_uid, &payload, 65536, 6)
+            .await?;
+    ensure!(
+        reply.replacement_id == candidate.disposition_id
+            && reply.payment_hash == candidate.payment_hash,
+        "collector returned a different expired replacement"
+    );
+    Ok(reply.retired)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "UPPERCASE", deny_unknown_fields)]
 pub enum CollectorResult {
@@ -137,6 +286,45 @@ pub async fn payout_fee(
     gross_sat: u64,
     allocations: &[super::funding::RetainedAllocation],
 ) -> Result<u64> {
+    read_payout_fee(
+        socket,
+        peer_uid,
+        invoice,
+        serde_json::json!({
+            "quote_invoice": invoice.encoded(), "amount_sat": invoice.amount_sats(),
+            "feed_id": feed_id, "gross_sat": gross_sat, "retained_allocations": allocations
+        }),
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub(crate) async fn replacement_fee(
+    socket: &std::path::Path,
+    peer_uid: u32,
+    invoice: &super::invoice::ValidatedInvoice,
+    original_id: uuid::Uuid,
+    fence_sha256: &str,
+) -> Result<u64> {
+    read_payout_fee(
+        socket,
+        peer_uid,
+        invoice,
+        serde_json::json!({
+            "quote_invoice": invoice.encoded(), "amount_sat": invoice.amount_sats(),
+            "original_payout_id": original_id, "fence_sha256": fence_sha256,
+        }),
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn read_payout_fee(
+    socket: &std::path::Path,
+    peer_uid: u32,
+    invoice: &super::invoice::ValidatedInvoice,
+    payload: serde_json::Value,
+) -> Result<u64> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Quote {
@@ -147,17 +335,7 @@ pub async fn payout_fee(
         expires_at: u64,
     }
     crate::private_ipc::socket_path(socket)?;
-    let quote: Quote = crate::private_ipc::request(
-        socket,
-        peer_uid,
-        &serde_json::json!({
-            "quote_invoice": invoice.encoded(), "amount_sat": invoice.amount_sats(),
-            "feed_id": feed_id, "gross_sat": gross_sat, "retained_allocations": allocations
-        }),
-        65536,
-        30,
-    )
-    .await?;
+    let quote: Quote = crate::private_ipc::request(socket, peer_uid, &payload, 65536, 30).await?;
     let now = u64::try_from(crate::cyberherd::calendar::now()?)?;
     ensure!(
         quote.payment_hash == invoice.payment_hash()

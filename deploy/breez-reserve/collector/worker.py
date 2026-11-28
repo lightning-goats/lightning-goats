@@ -111,11 +111,12 @@ def main():
         while True:
             if time.monotonic() >= next_refund:
                 refund = store.db.execute("""
-                    SELECT disposition_id,json_extract(change_proofs,'$[0].id')
-                    FROM payout_melt_result r WHERE json_array_length(change_proofs)>0
+                    SELECT r.disposition_id,json_extract(r.change_proofs,'$[0].id')
+                    FROM payout_melt_result r LEFT JOIN payout_replacement p ON p.replacement_id=r.disposition_id
+                    WHERE json_array_length(r.change_proofs)>0
                       AND NOT EXISTS (SELECT 1 FROM payout_claim_refund c
-                                      WHERE c.disposition_id=r.disposition_id)
-                    ORDER BY disposition_id<=?,disposition_id LIMIT 1
+                                      WHERE c.disposition_id=COALESCE(p.original_id,r.disposition_id))
+                    ORDER BY r.disposition_id<=?,r.disposition_id LIMIT 1
                 """, (refund_cursor,)).fetchone()
                 if refund:
                     refund_cursor, keyset = refund

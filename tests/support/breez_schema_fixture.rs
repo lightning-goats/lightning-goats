@@ -2,6 +2,30 @@
 use anyhow::{Context, Result, ensure};
 
 pub async fn strip_empty(transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
+    let replacements_v42: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=42)")
+            .fetch_one(&mut **transaction)
+            .await?;
+    if replacements_v42 {
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cashu_payout_replacements)
+                OR EXISTS(SELECT 1 FROM cashu_replacement_retirements)",
+        )
+        .fetch_one(&mut **transaction)
+        .await?;
+        ensure!(!used, "fixture contains a Cashu payout replacement");
+        sqlx::raw_sql(
+            "DROP TRIGGER cashu_claim_replacement_conflict;
+            DROP TRIGGER strike_claim_replacement_conflict;
+            DROP TRIGGER operator_invoice_replacement_conflict;
+            DROP TRIGGER operator_p2pk_replacement_conflict;
+            DROP TABLE cashu_payout_replacements;
+            DROP TABLE cashu_replacement_retirements;
+            DELETE FROM _sqlx_migrations WHERE version=42;",
+        )
+        .execute(&mut **transaction)
+        .await?;
+    }
     let cycles_v41: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=41)")
             .fetch_one(&mut **transaction)

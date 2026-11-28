@@ -25,7 +25,7 @@ static CORE: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 static MEMBERSHIP: sqlx::migrate::Migrator = sqlx::migrate!("./cyberherd-migrations");
 static PAYOUT: sqlx::migrate::Migrator = sqlx::migrate!("./payout-migrations");
 static SIGNER: sqlx::migrate::Migrator = sqlx::migrate!("./signer-migrations");
-pub(super) const CURRENT_CORE_SCHEMA: i64 = 41;
+pub(super) const CURRENT_CORE_SCHEMA: i64 = 42;
 
 #[derive(Clone, Copy)]
 enum ReviewScope {
@@ -403,6 +403,10 @@ async fn signing_intent(pool: &SqlitePool, id: &str) -> Result<String> {
         documents.extend(sqlx::query_scalar::<_,Option<String>>("SELECT CASE WHEN length(CAST(document_json AS BLOB))<=131072 THEN document_json END FROM payout_fee_probe_intents WHERE id=?")
             .bind(id).fetch_all(pool).await?);
     }
+    if has_probe_table(pool, "payout_replacement_intents").await? {
+        documents.extend(sqlx::query_scalar::<_,Option<String>>("SELECT CASE WHEN length(CAST(document_json AS BLOB))<=131072 THEN document_json END FROM payout_replacement_intents WHERE id=?")
+            .bind(id).fetch_all(pool).await?);
+    }
     let first = documents.first().and_then(|v| v.as_ref()).ok_or_else(|| {
         anyhow::anyhow!("signer has no bounded original payout or fee-probe intent")
     })?;
@@ -421,6 +425,16 @@ async fn signing_callback(pool: &SqlitePool, id: &str, signed: &str) -> Result<(
         callbacks.extend(
             sqlx::query_scalar::<_, Option<String>>(
                 "SELECT raw_zap FROM payout_fee_probe_callbacks WHERE intent_id=?",
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await?,
+        );
+    }
+    if has_probe_table(pool, "payout_replacement_callbacks").await? {
+        callbacks.extend(
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT raw_zap FROM payout_replacement_callbacks WHERE intent_id=?",
             )
             .bind(id)
             .fetch_all(pool)
@@ -585,6 +599,24 @@ async fn cross_check(pools: &BTreeMap<Role, SqlitePool>, policy: &Policy) -> Res
         "SELECT document_json FROM payout_failed_costs WHERE reservation_id=? AND document_json=?",
     )
     .await?;
+    if has_probe_table(payout, "payout_replacement_retirements").await? {
+        equal_rows(
+            payout,
+            core,
+            "SELECT r.intent_id AS key,
+                 json_array(i.payment_hash,o.grant_id,o.member,c.original_id) AS body
+             FROM payout_replacement_retirements r
+             JOIN payout_replacement_invoices i USING(intent_id)
+             JOIN payout_replacement_intents c ON c.id=r.intent_id
+             JOIN payout_invoice_intents o ON o.id=c.original_id",
+            "SELECT json_array(r.invoice_hash,r.reservation_id,r.member,o.disposition_id) AS body
+             FROM cashu_replacement_retirements r
+             JOIN cashu_payout_execution_claims o USING(reservation_id,member)
+             WHERE r.disposition_id=? AND body=?",
+        )
+        .await
+        .context("retired Cashu replacement lost its matching core record")?;
+    }
 
     let mut intents = sqlx::query("SELECT id,document_json FROM signer_intents").fetch(signer);
     while let Some(row) = intents.try_next().await? {
@@ -677,7 +709,7 @@ async fn equal_rows(local: &SqlitePool, core: &SqlitePool, rows: &str, lookup: &
 pub(super) async fn require_before_inclusive_fees(pool: &SqlitePool) -> Result<()> {
     let compiled: Vec<_> = PAYOUT.iter().collect();
     if compiled.iter().map(|m| m.version).collect::<Vec<_>>()
-        != [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+        != [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     {
         bail!("inclusive-fee source requires the separately qualified payout migrations");
     }

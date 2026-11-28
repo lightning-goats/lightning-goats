@@ -139,15 +139,15 @@ a legacy rendered message cannot be reused for a different amount. Later templat
 edits do not change a frozen request. This is presentation evidence, never payment
 authority.
 
-The source now adds the explicit `deduct_from_share` mode to frozen planning
-and the independent payout policy. Historical `fixed_allowance` is the default
-and is omitted on serialization, retaining original plan hashes. Inclusive mode
+New financial configurations use `deduct_from_share` in frozen planning and
+the independent payout policy. Historical records without a mode field decode as
+`fixed_allowance` and retain their original plan hashes. Fee deduction
 requires zero fixed basis points/minimum fee and zero independent fixed fee cap;
 the original gross allocation and feeding/day limits still bound all spending.
 Modes must agree before new execution. Known-payment reads remain available after
 a mode or limit change.
 
-The worker freezes each round before signing/callback/provider work. A fitting
+The Strike worker freezes each round before signing/callback/provider work. A fitting
 observation is atomically promoted using the same final invoice ID, exact zap and
 BOLT11 bytes, provider request ID and provider quote ID. A separate immutable
 promotion receipt is required for inclusive execution. Interrupted promotion rolls
@@ -157,6 +157,14 @@ recovers the original quote/payment identity. An expired unexecuted final quote
 closes unused rather than creating a different invoice. An id-only duplicate fee
 quote supplies no price evidence: retain its original ID and close the unused
 share without claiming a payout.
+
+For Cashu, the collector checks the reserved proofs with the mint before fencing
+the expired original invoice. Every replacement uses that same allocation and
+gross share. An expired replacement with a core claim can advance only after the
+collector records that it had no melt submission. The collector serializes that
+record with submission and retains it across restarts, including when the original
+binding request was lost. A recorded submission keeps its original invoice and
+quote for mint reconciliation.
 
 Verified result intake accepts the actual reduced net plus fee only within the
 original member gross and frozen recipient/planning minima. Historical fixed

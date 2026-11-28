@@ -98,6 +98,15 @@ pub enum Request {
     ClaimCashuExecution {
         request: Box<crate::payout::cashu::ExecutionRequest>,
     },
+    ClaimCashuReplacement {
+        original_id: Uuid,
+        request: Box<crate::payout::cashu::ExecutionRequest>,
+    },
+    RetireCashuReplacement {
+        original_id: Uuid,
+        request: Box<crate::payout::cashu::ExecutionRequest>,
+        collector_unreserved: bool,
+    },
     ClaimPayoutExecution {
         request: Box<crate::payout::execution::Request>,
     },
@@ -174,6 +183,10 @@ pub enum Response {
     CashuExecutionClaim {
         request: Box<crate::payout::cashu::ExecutionRequest>,
         observed_at: i64,
+    },
+    CashuReplacementRetirement {
+        disposition_id: Uuid,
+        retired: bool,
     },
     PayoutExecutionClaim {
         lease: Box<crate::payout::execution::Lease>,

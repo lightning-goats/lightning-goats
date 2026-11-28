@@ -368,6 +368,15 @@ mod tests {
 
     #[tokio::test]
     async fn paid_claim_replay_after_restart_credits_the_named_goat_once() {
+        verify_breez_claim_and_reward(false).await;
+    }
+
+    #[tokio::test]
+    async fn expired_cashu_reward_requires_collector_fence_and_settles_replacement_once() {
+        verify_breez_claim_and_reward(true).await;
+    }
+
+    async fn verify_breez_claim_and_reward(replace: bool) {
         let directory = tempfile::TempDir::new().unwrap();
         let url = format!(
             "sqlite://{}",
@@ -458,7 +467,7 @@ mod tests {
             .unwrap();
         assert_eq!((funding.strike_sats, funding.retained_cashu_sats), (0, 10));
         tx.rollback().await.unwrap();
-        verify_cashu_reward_recovery(&reopened, &url, directory.path(), feed).await;
+        verify_cashu_reward_recovery(&reopened, &url, directory.path(), feed, replace).await;
     }
 
     async fn verify_cashu_reward_recovery(
@@ -466,6 +475,7 @@ mod tests {
         url: &str,
         directory: &std::path::Path,
         feed: Uuid,
+        replace: bool,
     ) {
         use crate::payout::{
             cashu::ExecutionRequest,
@@ -510,10 +520,291 @@ mod tests {
             nip57: false,
             collector_payload_digest: "ef".repeat(32),
         };
-        ledger
-            .claim_cashu_execution(&claim, &policy, true, false)
-            .await
-            .unwrap();
+        if replace {
+            let original_hash = [23u8; 32];
+            let original = ExecutionRequest {
+                disposition_id: Uuid::new_v4(),
+                payment_hash: hex::encode(original_hash),
+                amount_sat: 4,
+                maximum_fee_sat: 1,
+                invoice: crate::test_invoices::invoice_with_payment_hash(
+                    4000,
+                    &claim.description_hash,
+                    Duration::from_secs(100),
+                    original_hash,
+                ),
+                ..claim.clone()
+            };
+            // Simulate a claim admitted before its invoice expired.
+            sqlx::query("INSERT INTO cashu_payout_execution_claims VALUES(?,?,?,?,?,?,?)")
+                .bind(reservation.id.to_string())
+                .bind(&original.member)
+                .bind(original.disposition_id.to_string())
+                .bind(&original.payment_hash)
+                .bind(5)
+                .bind(serde_json::to_string(&original).unwrap())
+                .bind(100)
+                .execute(&ledger.pool)
+                .await
+                .unwrap();
+            let expired_hash = [25u8; 32];
+            let expired_candidate = ExecutionRequest {
+                disposition_id: Uuid::new_v4(),
+                payment_hash: hex::encode(expired_hash),
+                invoice: crate::test_invoices::invoice_with_payment_hash(
+                    3000,
+                    &claim.description_hash,
+                    Duration::from_secs(1000),
+                    expired_hash,
+                ),
+                ..claim.clone()
+            };
+            assert!(
+                ledger
+                    .retire_cashu_replacement(original.disposition_id, &claim, true, None)
+                    .await
+                    .is_err()
+            );
+            for _ in 0..2 {
+                assert!(
+                    ledger
+                        .retire_cashu_replacement(
+                            original.disposition_id,
+                            &expired_candidate,
+                            true,
+                            None,
+                        )
+                        .await
+                        .unwrap()
+                );
+            }
+            assert!(
+                sqlx::query("INSERT INTO cashu_payout_replacements VALUES(?,?,?,?,?,?,?)")
+                    .bind(reservation.id.to_string())
+                    .bind(&expired_candidate.member)
+                    .bind(expired_candidate.disposition_id.to_string())
+                    .bind(&expired_candidate.payment_hash)
+                    .bind(serde_json::to_string(&expired_candidate).unwrap())
+                    .bind("11".repeat(32))
+                    .bind(100)
+                    .execute(&ledger.pool)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("replacement was retired before submission")
+            );
+            let claimed_before_expiry = ExecutionRequest {
+                disposition_id: Uuid::new_v4(),
+                payment_hash: "1b".repeat(32),
+                invoice: crate::test_invoices::invoice_with_payment_hash(
+                    3000,
+                    &claim.description_hash,
+                    Duration::from_secs(1000),
+                    [27; 32],
+                ),
+                ..claim.clone()
+            };
+            sqlx::query("INSERT INTO cashu_payout_replacements VALUES(?,?,?,?,?,?,?)")
+                .bind(reservation.id.to_string())
+                .bind(&claim.member)
+                .bind(claimed_before_expiry.disposition_id.to_string())
+                .bind(&claimed_before_expiry.payment_hash)
+                .bind(serde_json::to_string(&claimed_before_expiry).unwrap())
+                .bind("11".repeat(32))
+                .bind(1010)
+                .execute(&ledger.pool)
+                .await
+                .unwrap();
+            let socket = directory.join("retirement-collector.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let collector = BreezCollectorConfig {
+                socket,
+                peer_uid: crate::private_ipc::uid().unwrap(),
+            };
+            let old_id = original.disposition_id;
+            let expected = claimed_before_expiry.clone();
+            let serve_retirement = tokio::spawn(async move {
+                for retired in [false, true] {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let request: Value =
+                        crate::private_ipc::read(&mut stream, 65536).await.unwrap();
+                    assert_eq!(
+                        request,
+                        json!({
+                            "retire_payout_replacement": old_id,
+                            "replacement_id": expected.disposition_id,
+                            "invoice": expected.invoice,
+                        })
+                    );
+                    crate::private_ipc::write(
+                        &mut stream,
+                        &json!({
+                            "replacement_id": expected.disposition_id,
+                            "payment_hash": expected.payment_hash,
+                            "retired": retired,
+                        }),
+                        65536,
+                    )
+                    .await
+                    .unwrap();
+                }
+            });
+            for expected in [false, true, true] {
+                assert_eq!(
+                    ledger
+                        .retire_cashu_replacement(
+                            old_id,
+                            &claimed_before_expiry,
+                            false,
+                            Some(&collector)
+                        )
+                        .await
+                        .unwrap(),
+                    expected
+                );
+            }
+            serve_retirement.await.unwrap();
+            let socket = directory.join("replacement-collector.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let collector = BreezCollectorConfig {
+                socket,
+                peer_uid: crate::private_ipc::uid().unwrap(),
+            };
+            let old_id = original.disposition_id;
+            let new_id = claim.disposition_id;
+            let new_hash = claim.payment_hash.clone();
+            let new_invoice = claim.invoice.clone();
+            let seal = crate::payout::cashu::ReplacementFence {
+                disposition_id: old_id,
+                invoice_digest: hex::encode(Sha256::digest(original.invoice.as_bytes())),
+                payment_hash: original.payment_hash,
+                inputs_sha256: "12".repeat(32),
+                observed_at: 10_000,
+                reserved_sat: 4,
+                split_fee_sat: 1,
+            };
+            let serve = tokio::spawn(async move {
+                for (has_fence, bind_reply) in [
+                    (false, None),
+                    (true, Some(false)),
+                    (true, Some(true)),
+                    (true, Some(true)),
+                    (true, None),
+                ] {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let received: Value =
+                        crate::private_ipc::read(&mut stream, 65536).await.unwrap();
+                    assert_eq!(
+                        received,
+                        json!({"payout_replacement_evidence":old_id,
+                        "invoice_digest":seal.invoice_digest,"payment_hash":seal.payment_hash})
+                    );
+                    crate::private_ipc::write(&mut stream, &has_fence.then_some(&seal), 65536)
+                        .await
+                        .unwrap();
+                    if let Some(bind_reply) = bind_reply {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let received: Value =
+                            crate::private_ipc::read(&mut stream, 65536).await.unwrap();
+                        assert_eq!(
+                            received,
+                            json!({"bind_payout_replacement":old_id,"replacement_id":new_id,
+                            "fence_sha256":seal.digest().unwrap(),"invoice":new_invoice,"fee_limit_sat":2})
+                        );
+                        crate::private_ipc::write(
+                            &mut stream,
+                            &bind_reply.then(|| {
+                                json!({"original_id":old_id,
+                            "replacement_id":new_id,"payment_hash":new_hash})
+                            }),
+                            65536,
+                        )
+                        .await
+                        .unwrap();
+                    }
+                }
+            });
+            assert!(
+                ledger
+                    .claim_cashu_replacement_execution(
+                        &claim, old_id, &policy, true, false, &collector
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                ledger
+                    .claim_cashu_replacement_execution(
+                        &claim, old_id, &policy, true, false, &collector
+                    )
+                    .await
+                    .is_err()
+            );
+            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cashu_payout_replacements c
+                WHERE NOT EXISTS(SELECT 1 FROM cashu_replacement_retirements r WHERE r.disposition_id=c.disposition_id)")
+                .fetch_one(&ledger.pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                rows, 1,
+                "core retains the exact claim if custody binding reply is lost"
+            );
+            let another_expired = ExecutionRequest {
+                disposition_id: Uuid::new_v4(),
+                payment_hash: "1a".repeat(32),
+                invoice: crate::test_invoices::invoice_with_payment_hash(
+                    3000,
+                    &claim.description_hash,
+                    Duration::from_secs(1050),
+                    [26u8; 32],
+                ),
+                ..claim.clone()
+            };
+            assert!(
+                !ledger
+                    .retire_cashu_replacement(old_id, &another_expired, true, None)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                ledger
+                    .retire_cashu_replacement(old_id, &expired_candidate, true, None)
+                    .await
+                    .unwrap()
+            );
+            for _ in 0..2 {
+                ledger
+                    .claim_cashu_replacement_execution(
+                        &claim, old_id, &policy, true, false, &collector,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let changed = ExecutionRequest {
+                disposition_id: Uuid::new_v4(),
+                ..claim.clone()
+            };
+            assert!(
+                ledger
+                    .claim_cashu_replacement_execution(
+                        &changed, old_id, &policy, true, false, &collector
+                    )
+                    .await
+                    .is_err()
+            );
+            serve.await.unwrap();
+            assert!(
+                ledger
+                    .claim_cashu_execution(&claim, &policy, true, false)
+                    .await
+                    .is_err()
+            );
+        } else {
+            ledger
+                .claim_cashu_execution(&claim, &policy, true, false)
+                .await
+                .unwrap();
+        }
         let row = Row {
             member: claim.member.clone(),
             gross_sats: 5,

@@ -25,6 +25,12 @@ struct Selection {
 const SELECTIONS: &[Selection] = &[
     Selection {
         role: Role::Core,
+        table: "cashu_replacement_retirements",
+        kind: "core_cashu_replacement_retirement",
+        query: "SELECT json_object('kind','core_cashu_replacement_retirement','reservation_id',reservation_id,'member',member,'disposition_id',disposition_id,'invoice_hash',invoice_hash,'retired_at',retired_at,'collector_fenced',collector_fenced) AS body FROM cashu_replacement_retirements ORDER BY disposition_id",
+    },
+    Selection {
+        role: Role::Core,
         table: "message_outbox",
         kind: "core_signed_message",
         query: "SELECT json_object('kind','core_signed_message','event_id',event_id,'source_event_seq',source_event_seq,'state',status,'created_at',created_at,'published_at',published_at) AS body FROM message_outbox ORDER BY event_id",
@@ -100,6 +106,36 @@ const SELECTIONS: &[Selection] = &[
         table: "payout_invoice_intents",
         kind: "invoice_intent",
         query: "SELECT json_object('kind','invoice_intent','intent_id',id,'grant_id',grant_id,'member',member) AS body FROM payout_invoice_intents ORDER BY id",
+    },
+    Selection {
+        role: Role::Core,
+        table: "cashu_payout_replacements",
+        kind: "core_cashu_payout_replacement",
+        query: "SELECT json_object('kind','core_cashu_payout_replacement','reservation_id',reservation_id,'member',member,'disposition_id',disposition_id,'invoice_hash',invoice_hash,'fence_sha256',fence_sha256) AS body FROM cashu_payout_replacements ORDER BY reservation_id,member",
+    },
+    Selection {
+        role: Role::Payout,
+        table: "payout_replacement_intents",
+        kind: "replacement_invoice_intent",
+        query: "SELECT json_object('kind','replacement_invoice_intent','intent_id',id,'original_id',original_id,'round',round,'fence_sha256',fence_sha256) AS body FROM payout_replacement_intents ORDER BY id",
+    },
+    Selection {
+        role: Role::Payout,
+        table: "payout_replacement_invoices",
+        kind: "replacement_validated_invoice",
+        query: "SELECT json_object('kind','replacement_validated_invoice','intent_id',intent_id,'payment_hash',payment_hash,'validated_at',validated_at) AS body FROM payout_replacement_invoices ORDER BY intent_id",
+    },
+    Selection {
+        role: Role::Payout,
+        table: "payout_replacement_decisions",
+        kind: "replacement_fee_decision",
+        query: "SELECT json_object('kind','replacement_fee_decision','intent_id',intent_id,'original_id',original_id,'state',state,'fee_sat',fee_sat,'observed_at',observed_at) AS body FROM payout_replacement_decisions ORDER BY intent_id",
+    },
+    Selection {
+        role: Role::Payout,
+        table: "payout_replacement_retirements",
+        kind: "payout_replacement_retirement",
+        query: "SELECT json_object('kind','payout_replacement_retirement','intent_id',intent_id,'observed_at',observed_at) AS body FROM payout_replacement_retirements ORDER BY intent_id",
     },
     Selection {
         role: Role::Payout,

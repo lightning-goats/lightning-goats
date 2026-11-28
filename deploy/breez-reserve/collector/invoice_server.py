@@ -11,6 +11,7 @@ import ssl
 import struct
 from pathlib import Path
 
+import bolt11
 import httpx
 
 from claim_store import ClaimStore
@@ -31,6 +32,33 @@ def member_delivery_ack(disposition, token_hash, journal):
 
 
 def create(request, store, client, token, keyset, *, delivery_journal=Path("/var/lib/lightning-goats-operator-delivery/outbox.sqlite")):
+    if set(request) == {"payout_replacement_evidence", "invoice_digest", "payment_hash"}:
+        fence = store.payout_replacement_fence(request["payout_replacement_evidence"])
+        if fence is not None and (fence["invoice_digest"] != request["invoice_digest"]
+                                  or fence["payment_hash"] != request["payment_hash"]):
+            raise ValueError("replacement fence differs from the original core claim")
+        return fence
+    if set(request) == {"bind_payout_replacement", "replacement_id", "fence_sha256", "invoice", "fee_limit_sat"}:
+        invoice_text = request["invoice"]
+        invoice = bolt11.decode(invoice_text)
+        if invoice.currency != "bc" or not invoice.amount_msat or invoice.amount_msat % 1000:
+            raise ValueError("replacement requires a sat-denominated Bitcoin invoice")
+        return store.bind_payout_replacement(
+            request["bind_payout_replacement"], request["replacement_id"], request["fence_sha256"],
+            invoice.payment_hash, hashlib.sha256(invoice_text.encode()).hexdigest(), invoice.expiry_time,
+            invoice.amount_msat // 1000, request["fee_limit_sat"],
+        )
+    if set(request) == {"retire_payout_replacement", "replacement_id", "invoice"}:
+        invoice_text = request["invoice"]
+        invoice = bolt11.decode(invoice_text)
+        if invoice.currency != "bc" or not invoice.amount_msat or invoice.amount_msat % 1000:
+            raise ValueError("retirement requires a sat-denominated Bitcoin invoice")
+        retired = store.retire_payout_replacement(
+            request["retire_payout_replacement"], request["replacement_id"], invoice.payment_hash,
+            hashlib.sha256(invoice_text.encode()).hexdigest(), invoice.expiry_time,
+        )
+        return {"replacement_id": request["replacement_id"], "payment_hash": invoice.payment_hash,
+                "retired": retired}
     if set(request) == {"member_ecash_receipt","member","terms_hash"}:
         disposition = f"member-ecash:{request['member_ecash_receipt']}:{request['member']}"
         row = store.db.execute("""

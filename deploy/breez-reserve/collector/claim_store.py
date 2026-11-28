@@ -108,6 +108,95 @@ class ClaimStore:
                 )
             """)
             self.db.execute("""
+                CREATE TABLE IF NOT EXISTS payout_replacement_fence (
+                    disposition_id TEXT PRIMARY KEY NOT NULL REFERENCES payout_invoice(disposition_id),
+                    evidence TEXT NOT NULL
+                )
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS immutable_payout_replacement_fence
+                BEFORE UPDATE ON payout_replacement_fence
+                BEGIN SELECT RAISE(ABORT,'payout replacement evidence is immutable'); END
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS retain_payout_replacement_fence
+                BEFORE DELETE ON payout_replacement_fence
+                BEGIN SELECT RAISE(ABORT,'payout replacement evidence is retained'); END
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS reject_fenced_payout_melt
+                BEFORE INSERT ON payout_melt
+                WHEN EXISTS(SELECT 1 FROM payout_replacement_fence WHERE disposition_id=NEW.disposition_id)
+                BEGIN SELECT RAISE(ABORT,'payout invoice fenced before replacement'); END
+            """)
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS payout_replacement (
+                    original_id TEXT NOT NULL REFERENCES payout_replacement_fence(disposition_id),
+                    replacement_id TEXT PRIMARY KEY NOT NULL REFERENCES payout_invoice(disposition_id),
+                    CHECK(original_id<>replacement_id)
+                )
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS immutable_payout_replacement BEFORE UPDATE ON payout_replacement
+                BEGIN SELECT RAISE(ABORT,'payout replacement binding is immutable'); END
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS retain_payout_replacement BEFORE DELETE ON payout_replacement
+                BEGIN SELECT RAISE(ABORT,'payout replacement binding is retained'); END
+            """)
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS payout_replacement_retirement (
+                    replacement_id TEXT PRIMARY KEY NOT NULL,
+                    original_id TEXT NOT NULL REFERENCES payout_replacement_fence(disposition_id),
+                    payment_hash TEXT NOT NULL UNIQUE,
+                    invoice_digest TEXT NOT NULL
+                ) STRICT
+            """)
+            for operation in ("UPDATE", "DELETE"):
+                self.db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS retain_payout_replacement_retirement_{operation.lower()}
+                    BEFORE {operation} ON payout_replacement_retirement
+                    BEGIN SELECT RAISE(ABORT,'payout replacement retirement is retained'); END
+                """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS retired_replacement_cannot_submit
+                BEFORE INSERT ON payout_melt_submission
+                WHEN EXISTS(SELECT 1 FROM payout_replacement_retirement WHERE replacement_id=NEW.disposition_id)
+                BEGIN SELECT RAISE(ABORT,'payout replacement retired before submission'); END
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS retired_replacement_cannot_reserve
+                BEFORE INSERT ON payout_invoice
+                WHEN EXISTS(SELECT 1 FROM payout_replacement_retirement
+                            WHERE replacement_id=NEW.disposition_id OR payment_hash=NEW.payment_hash)
+                BEGIN SELECT RAISE(ABORT,'payout replacement retired before submission'); END
+            """)
+            self.db.execute("""
+                CREATE TRIGGER IF NOT EXISTS submitted_replacement_cannot_retire
+                BEFORE INSERT ON payout_replacement_retirement
+                WHEN EXISTS(SELECT 1 FROM payout_melt_submission WHERE disposition_id=NEW.replacement_id)
+                BEGIN SELECT RAISE(ABORT,'payout replacement has a submission'); END
+            """)
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS payout_replacement_quote (
+                    quote_id TEXT PRIMARY KEY NOT NULL,
+                    original_id TEXT NOT NULL REFERENCES payout_replacement_fence(disposition_id),
+                    invoice_digest TEXT NOT NULL CHECK(length(invoice_digest)=64),
+                    fee_reserve INTEGER NOT NULL CHECK(fee_reserve>=0),
+                    expires_at INTEGER NOT NULL CHECK(expires_at>0)
+                ) STRICT
+            """)
+            self.db.execute("""
+                CREATE INDEX IF NOT EXISTS payout_replacement_quote_invoice
+                ON payout_replacement_quote(original_id,invoice_digest,expires_at DESC)
+            """)
+            for operation in ("UPDATE", "DELETE"):
+                self.db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS retain_payout_replacement_quote_{operation.lower()}
+                    BEFORE {operation} ON payout_replacement_quote
+                    BEGIN SELECT RAISE(ABORT,'payout replacement quote is retained'); END
+                """)
+            self.db.execute("""
                 CREATE TABLE IF NOT EXISTS payout_melt_result (
                     disposition_id TEXT PRIMARY KEY NOT NULL REFERENCES payout_melt_submission(disposition_id),
                     fee_sat INTEGER NOT NULL CHECK(fee_sat>=0),
@@ -263,6 +352,10 @@ class ClaimStore:
 
     def payout_inputs(self, feed_id, gross, allocations, disposition_id=None):
         """Select exact inputs using the same allocation bounds for quotes and reservations."""
+        left, remaining, candidates, pending = self._payout_inventory(feed_id, gross, allocations, disposition_id)
+        return self._select_payout_inputs(left, remaining, candidates, pending)
+
+    def _payout_inventory(self, feed_id, gross, allocations, disposition_id=None):
         if type(gross) is not int or gross <= 0:
             raise ValueError("invalid payout input total")
         # A lost swap response leaves both its original blinds and its fee bound
@@ -277,7 +370,6 @@ class ClaimStore:
         left = gross - sum(costs.values())
         if left <= 0:
             raise ValueError("split fees consume the payout")
-        selected = []
         remaining = {}
         candidates = []
         for claim_id, terms in sorted(allocations.items()):
@@ -305,16 +397,24 @@ class ClaimStore:
                 raise ValueError("confirmed feed allocation changed")
             split_spent, = self.db.execute("SELECT COALESCE(SUM(fee_sat),0) FROM payout_split_cost WHERE feed_id=? AND claim_id=?", (feed_id, claim_id)).fetchone()
             remaining[claim_id] = budget - used - split_spent
-            candidates.extend((sats, claim_id, secret) for secret,sats in self.db.execute("""
-                SELECT secret,amount_sat FROM collected_output o
+            candidates.extend((sats, claim_id, secret, keyset or "") for secret, sats, keyset in self.db.execute("""
+                SELECT secret,amount_sat,json_extract(proof,'$.id') FROM collected_output o
                 WHERE request_id=? AND (NOT EXISTS
                 (SELECT 1 FROM disposition_input i WHERE i.secret=o.secret)
                 OR EXISTS(SELECT 1 FROM proof_split s WHERE s.secret=o.secret AND s.complete=0
                            AND NOT EXISTS(SELECT 1 FROM payout_split_cost c WHERE c.secret=o.secret)))
                 ORDER BY amount_sat DESC,secret
             """, (claim_id,)))
+        pending = {secret for (secret,) in self.db.execute("SELECT secret FROM proof_split WHERE complete=0")}
+        return left, remaining, candidates, pending
+
+    @staticmethod
+    def _select_payout_inputs(left, remaining, candidates, pending):
+        remaining = remaining.copy()
+        selected = []
         taken = {}
-        for sats, claim_id, secret in sorted(candidates, key=lambda x: (-x[0], x[1], x[2])):
+        # Equal-value proofs from different keysets can have different fees.
+        for sats, claim_id, secret, _ in sorted(candidates, key=lambda x: (-x[0], x[1], x[3], x[2])):
             if sats <= min(remaining[claim_id], left):
                 selected.append(secret)
                 remaining[claim_id] -= sats
@@ -322,11 +422,10 @@ class ClaimStore:
                 left -= sats
                 if not left:
                     break
-        pending = {secret for (secret,) in self.db.execute("SELECT secret FROM proof_split WHERE complete=0")}
         splits = [(secret, None) for secret in selected if secret in pending]
         if left:
             used_secrets = set(selected)
-            for sats, claim_id, secret in sorted(candidates):
+            for sats, claim_id, secret, _ in sorted(candidates, key=lambda x: (x[0], x[1], x[3], x[2])):
                 if secret in used_secrets:
                     continue
                 portion = min(left, remaining[claim_id], sats)
@@ -341,6 +440,43 @@ class ClaimStore:
         if splits:
             raise SplitRequired(selected, splits)
         return selected, taken
+
+    def preview_payout_fee(self, feed_id, gross, allocations, change_keyset, rates):
+        """Estimate the split and melt fees using the post-split input selection."""
+        self.db.execute("SAVEPOINT payout_fee_preview")
+        try:
+            left, remaining, candidates, pending = self._payout_inventory(feed_id, gross, allocations)
+        finally:
+            self.db.execute("RELEASE payout_fee_preview")
+        split_fees = 0
+        split_count = 0
+        while True:
+            try:
+                selected, _ = self._select_payout_inputs(left, remaining, candidates, pending)
+            except SplitRequired as plan:
+                secret, portion = plan.splits[0]
+                if portion is None:
+                    raise ValueError("payout proof split awaiting recovery") from None
+                original = next(item for item in candidates if item[2] == secret)
+                sats, claim_id, _, keyset = original
+                fee = (rates[keyset] + 999) // 1000
+                if not 0 <= fee <= portion < sats or fee >= left:
+                    raise ValueError("split portion cannot cover its mint fee") from None
+                candidates.remove(original)
+                for side, amount in enumerate((portion - fee, sats - portion)):
+                    for bit in range(amount.bit_length()):
+                        denomination = 1 << bit
+                        if amount & denomination:
+                            label = f"preview-{split_count}-{side}-{bit}"
+                            candidates.append((denomination, claim_id, label, change_keyset))
+                left -= fee
+                remaining[claim_id] -= fee
+                split_fees += fee
+                split_count += 1
+            else:
+                selected_secrets = set(selected)
+                melt_ppk = sum(rates[keyset] for _, _, secret, keyset in candidates if secret in selected_secrets)
+                return split_fees + (melt_ppk + 999) // 1000
 
     def reserve_payout(self, disposition_id, feed_id, invoice_hash, amount, fee_limit, allocations, *, invoice_expiry=None, invoice_digest=None, operator=None):
         """Reserve exact project inputs against an authenticated confirmed-feed allocation."""
@@ -396,7 +532,7 @@ class ClaimStore:
             return [json.loads(r[0]) for r in self.db.execute("""
                 SELECT o.proof FROM collected_output o JOIN disposition_input i USING(secret)
                 WHERE i.disposition_id=? ORDER BY o.secret
-            """, (disposition_id,))]
+            """, (self.payout_funding_disposition(disposition_id),))]
 
     def prepare_melt(self, disposition_id, payment_hash, quote_id, generate_change):
         """Bind a verified mint quote and private change blinds before submitting inputs."""
@@ -420,6 +556,172 @@ class ClaimStore:
             self.db.execute("INSERT INTO payout_melt VALUES (?,?,?)",
                             (disposition_id, quote_id, encode(material)))
             return material
+
+    def unquoted_payout_inputs(self, disposition_id, payment_hash, invoice_digest):
+        """Read the exact reservation eligible for an expired-invoice fence."""
+        row = self.db.execute("""
+            SELECT d.binding FROM proof_disposition d JOIN payout_invoice i ON i.disposition_id=d.id
+            WHERE d.id=? AND d.purpose='cyberherd_payout' AND i.payment_hash=?
+              AND NOT EXISTS(SELECT 1 FROM payout_melt WHERE disposition_id=d.id)
+        """, (disposition_id, payment_hash)).fetchone()
+        if row is None:
+            raise ValueError("only the original locally unquoted member payout can be fenced")
+        terms = json.loads(row[0])
+        if terms.get("invoice_digest") != invoice_digest or terms.get("invoice_hash") != payment_hash:
+            raise ValueError("payout recovery invoice differs from the reservation")
+        proofs = [json.loads(raw) for raw, in self.db.execute("""
+            SELECT o.proof FROM collected_output o JOIN disposition_input i USING(secret)
+            WHERE i.disposition_id=? ORDER BY o.secret
+        """, (disposition_id,))]
+        split_fees, = self.db.execute("""
+            SELECT COALESCE(SUM(fee_sat),0) FROM payout_split_cost WHERE disposition_id=?
+        """, (disposition_id,)).fetchone()
+        reserved = sum(proof["amount"] for proof in proofs)
+        if not proofs or reserved + split_fees != terms["amount_sat"] + terms["maximum_fee_sat"]:
+            raise ValueError("payout recovery inputs differ from the original gross amount")
+        return terms, proofs, split_fees
+
+    def record_payout_replacement_fence(self, disposition_id, evidence):
+        """Record a mint observation after rechecking the local disposition in the writer transaction."""
+        with self.write():
+            _, proofs, split_fees = self.unquoted_payout_inputs(
+                disposition_id, evidence["payment_hash"], evidence["invoice_digest"]
+            )
+            if (evidence["disposition_id"] != disposition_id
+                    or sum(proof["amount"] for proof in proofs) != evidence["reserved_sat"]
+                    or hashlib.sha256(encode(proofs).encode()).hexdigest() != evidence["inputs_sha256"]
+                    or split_fees != evidence["split_fee_sat"]):
+                raise ValueError("payout recovery inputs changed during mint observation")
+            self.db.execute("""
+                INSERT INTO payout_replacement_fence(disposition_id,evidence) VALUES (?,?)
+                ON CONFLICT(disposition_id) DO NOTHING
+            """, (disposition_id, encode(evidence)))
+            saved, = self.db.execute("SELECT evidence FROM payout_replacement_fence WHERE disposition_id=?",
+                                     (disposition_id,)).fetchone()
+            saved = json.loads(saved)
+            if saved != evidence:
+                raise ValueError("original payout recovery evidence changed")
+            return saved
+
+    def payout_replacement_fence(self, disposition_id):
+        row = self.db.execute("SELECT evidence FROM payout_replacement_fence WHERE disposition_id=?",
+                              (disposition_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def payout_funding_disposition(self, disposition_id):
+        """Resolve a replacement to its original, still-reserved custody."""
+        row = self.db.execute("SELECT original_id FROM payout_replacement WHERE replacement_id=?",
+                              (disposition_id,)).fetchone()
+        return row[0] if row else disposition_id
+
+    def payout_replacement_inputs(self, original_id, fence_sha256):
+        original_id = str(UUID(original_id))
+        fence = self.payout_replacement_fence(original_id)
+        if (fence is None or hashlib.sha256(encode(fence).encode()).hexdigest() != fence_sha256
+                or self.payout_funding_disposition(original_id) != original_id):
+            raise ValueError("replacement requires the exact original payout fence")
+        terms, proofs, split_fees = self.unquoted_payout_inputs(
+            original_id, fence["payment_hash"], fence["invoice_digest"]
+        )
+        if (hashlib.sha256(encode(proofs).encode()).hexdigest() != fence["inputs_sha256"]
+                or split_fees != fence["split_fee_sat"]):
+            raise ValueError("replacement inputs differ from the original payout fence")
+        return fence, terms, proofs, split_fees
+
+    def current_replacement_quote(self, original_id, invoice_digest, now):
+        return self.db.execute("""
+            SELECT quote_id,fee_reserve,expires_at FROM payout_replacement_quote
+            WHERE original_id=? AND invoice_digest=? AND expires_at>?
+            ORDER BY expires_at DESC,quote_id LIMIT 1
+        """, (original_id, invoice_digest, now)).fetchone()
+
+    def record_replacement_quote(self, original_id, invoice_digest, quote_id, fee_reserve, expiry):
+        values = (original_id, invoice_digest, fee_reserve, expiry)
+        with self.write():
+            self.db.execute("""
+                INSERT INTO payout_replacement_quote VALUES (?,?,?,?,?) ON CONFLICT(quote_id) DO NOTHING
+            """, (quote_id, *values))
+            if self.db.execute("""
+                SELECT original_id,invoice_digest,fee_reserve,expires_at
+                FROM payout_replacement_quote WHERE quote_id=?
+            """, (quote_id,)).fetchone() != values:
+                raise ValueError("mint changed a retained payout replacement quote")
+
+    def bind_payout_replacement(self, original_id, replacement_id, fence_sha256, payment_hash,
+                                invoice_digest, invoice_expiry, amount, fee_limit):
+        """Bind one new invoice without changing the original proof and claim allocations."""
+        original_id = str(UUID(original_id))
+        replacement_id = str(UUID(replacement_id))
+        if (original_id == replacement_id or UUID(replacement_id).int == 0
+                or type(amount) is not int or amount <= 0
+                or type(fee_limit) is not int or fee_limit < 0):
+            raise ValueError("invalid payout replacement terms")
+        for digest in (fence_sha256, payment_hash, invoice_digest):
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)):
+                raise ValueError("invalid payout replacement digest")
+        with self.write():
+            fence, terms, _, split_fees = self.payout_replacement_inputs(original_id, fence_sha256)
+            if (amount + fee_limit != fence["reserved_sat"] + split_fees
+                    or fee_limit < split_fees
+                    or payment_hash == fence["payment_hash"] or invoice_digest == fence["invoice_digest"]):
+                raise ValueError("replacement differs from the retained payout allocation or fee budget")
+            if self.db.execute("""
+                SELECT 1 FROM payout_replacement_retirement WHERE replacement_id=? OR payment_hash=?
+            """, (replacement_id, payment_hash)).fetchone():
+                raise ValueError("payout replacement retired before submission")
+            binding = encode({**terms, "invoice_hash": payment_hash, "invoice_digest": invoice_digest,
+                              "amount_sat": amount, "maximum_fee_sat": fee_limit})
+            previous = self.db.execute("""
+                SELECT r.replacement_id,d.binding FROM payout_replacement r
+                JOIN proof_disposition d ON d.id=r.replacement_id
+                LEFT JOIN payout_replacement_retirement t USING(replacement_id)
+                WHERE r.original_id=? AND t.replacement_id IS NULL
+            """, (original_id,)).fetchone()
+            if previous:
+                if previous != (replacement_id, binding):
+                    raise ValueError("original payout already has a different replacement")
+            else:
+                if invoice_expiry <= time.time():
+                    raise ValueError("expired replacement payout invoice")
+                self.db.execute("INSERT INTO proof_disposition VALUES (?,'cyberherd_payout',?)",
+                                (replacement_id, binding))
+                self.db.execute("INSERT INTO payout_invoice VALUES (?,?)", (payment_hash, replacement_id))
+                self.db.execute("INSERT INTO payout_replacement VALUES (?,?)", (original_id, replacement_id))
+            return {"original_id": original_id, "replacement_id": replacement_id, "payment_hash": payment_hash}
+
+    def retire_payout_replacement(self, original_id, replacement_id, payment_hash, invoice_digest, expiry):
+        """Serialize retirement with the durable submission marker, even if binding never reached custody."""
+        original_id = str(UUID(original_id))
+        replacement_id = str(UUID(replacement_id))
+        with self.write():
+            fence = self.payout_replacement_fence(original_id)
+            if (fence is None or expiry > time.time() or original_id == replacement_id
+                    or payment_hash == fence["payment_hash"] or invoice_digest == fence["invoice_digest"]):
+                raise ValueError("retirement requires the exact expired payout replacement")
+            bound = self.db.execute("""
+                SELECT r.original_id,p.payment_hash,json_extract(d.binding,'$.invoice_digest')
+                FROM proof_disposition d LEFT JOIN payout_replacement r ON r.replacement_id=d.id
+                LEFT JOIN payout_invoice p ON p.disposition_id=d.id WHERE d.id=?
+            """, (replacement_id,)).fetchone()
+            terms = (original_id, payment_hash, invoice_digest)
+            if bound is not None and bound != terms:
+                raise ValueError("replacement retirement differs from retained terms")
+            submitted = self.db.execute("SELECT 1 FROM payout_melt_submission WHERE disposition_id=?",
+                                        (replacement_id,)).fetchone()
+            if submitted is not None:
+                return False
+            self.db.execute("""
+                INSERT INTO payout_replacement_retirement VALUES (?,?,?,?)
+                ON CONFLICT(replacement_id) DO NOTHING
+            """, (replacement_id, *terms))
+            saved = self.db.execute("""
+                SELECT original_id,payment_hash,invoice_digest FROM payout_replacement_retirement
+                WHERE replacement_id=?
+            """, (replacement_id,)).fetchone()
+            if saved != terms:
+                raise ValueError("replacement retirement identity changed")
+            return True
 
     def begin_melt_submission(self, disposition_id, quote_id):
         """Only the first caller may submit. Others must reconcile the saved quote."""
@@ -445,9 +747,10 @@ class ClaimStore:
             """, (disposition_id,)).fetchone()
             if saved != values:
                 raise ValueError("settled payout result changed")
+            funding_id = self.payout_funding_disposition(disposition_id)
             sources = dict(self.db.execute("""
                 SELECT claim_id,reserved_sat FROM payout_claim_allocation WHERE disposition_id=?
-            """, (disposition_id,)))
+            """, (funding_id,)))
             if not proofs:
                 return
             if sum(p["amount"] for p in proofs) >= sum(sources.values()):
@@ -468,7 +771,7 @@ class ClaimStore:
                 self.db.execute("""
                     INSERT INTO payout_claim_refund VALUES (?,?,?)
                     ON CONFLICT(disposition_id,claim_id) DO NOTHING
-                """, (disposition_id, claim, sum(p["amount"] for p in outputs)))
+                """, (funding_id, claim, sum(p["amount"] for p in outputs)))
 
     def reserve_poll(self, now, lease_seconds):
         rows = self.reserve_polls(now, lease_seconds, 1)

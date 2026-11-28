@@ -1,7 +1,18 @@
 //! Used only by disposable upgrade fixtures.
 use anyhow::{Context, Result, ensure};
+use sqlx::Connection;
 
 pub async fn strip_empty(transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
+    let mut savepoint = (**transaction).begin().await?;
+    if let Err(error) = strip_empty_inner(&mut savepoint).await {
+        savepoint.rollback().await?;
+        return Err(error);
+    }
+    savepoint.commit().await?;
+    Ok(())
+}
+
+async fn strip_empty_inner(transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
     let replacements_v42: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=42)")
             .fetch_one(&mut **transaction)

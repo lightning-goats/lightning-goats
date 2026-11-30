@@ -106,7 +106,7 @@ jobs:
           cp target/debug/cyberherdd "$RUNNER_TEMP/membership-cli"
           cp target/debug/cyberherd-payoutd "$RUNNER_TEMP/payout-cli"
           cp target/debug/cyberherd-signerd "$RUNNER_TEMP/payout-signer-cli"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cashu-core-native-${{ github.sha }}
           path: |
@@ -127,7 +127,7 @@ jobs:
           cargo test --locked --all-features --example prepare_cross_host
           cargo run --locked --all-features --example prepare_cross_host -- "$RUNNER_TEMP/cross-host-seed" "$GITHUB_SHA" > "$RUNNER_TEMP/CROSS-HOST-PREPARED.json"
           python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["seed_sats"] == 2340 and v["started"] is False and v["payment_received_events"] == 1' "$RUNNER_TEMP/CROSS-HOST-PREPARED.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cross-host-prepared-${{ github.sha }}
           path: ${{ runner.temp }}/CROSS-HOST-PREPARED.json
@@ -220,7 +220,7 @@ jobs:
                      '--installed-systemd', '--cli', str(cli), '--cli-sha256', digest]
           subprocess.run(command, check=True)
           PYCODE
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cashu-request-cli-${{ github.sha }}
           path: |
@@ -243,7 +243,7 @@ jobs:
           python3 ../cashu-client-compat/combine-native.py "$RUNNER_TEMP/cashu-request-cli.json" "$RUNNER_TEMP/cashu-request-cli-long.json" "$RUNNER_TEMP/cashu-ts-native-input.json"
           cashu_node="$(command -v node)"
           sudo unshare --net -- /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups -- "$cashu_node" ../cashu-client-compat/verify-requests.mjs "$RUNNER_TEMP/cashu-ts" "$RUNNER_TEMP/cashu-ts-native-input.json" 2>&1 | tee "$RUNNER_TEMP/cashu-ts-result.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: cashu-independent-parser-${{ github.sha }}
@@ -261,7 +261,7 @@ jobs:
           cp target/debug/lightning-goats-cashud "$RUNNER_TEMP/wallet-cli"
           cp target/debug/lightning-goats-cashu-signerd "$RUNNER_TEMP/signer-cli"
           cp target/debug/lightning-goats-cashu-statectl "$RUNNER_TEMP/copy-cli"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cashu-wallet-native-${{ github.sha }}
           path: |
@@ -463,7 +463,7 @@ jobs:
                   print(output.read_text()[-24000:], flush=True)
                   result.check_returncode()
           PYCODE
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: cashu-cross-uid-${{ github.sha }}

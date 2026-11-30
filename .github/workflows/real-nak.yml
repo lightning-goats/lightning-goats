@@ -13,11 +13,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.88"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Obtain the pinned test-only nak release
         run: |
           python3 - <<'PY'
@@ -67,7 +69,7 @@ jobs:
           sudo unshare --net -- python3 -B deploy/scripts/rehearse-bunker-systemd.py "$RUNNER_TEMP/nak" > "$RUNNER_TEMP/BUNKER-SYSTEMD.json"
           python3 -c 'import json,sys; value=json.load(open(sys.argv[1])); assert value["restart_signing"] == "pass" and value["corrupt_credential"] == "rejected before exec, status 243"' "$RUNNER_TEMP/BUNKER-SYSTEMD.json"
           cat "$RUNNER_TEMP/BUNKER-SYSTEMD.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: real-nak-${{ github.sha }}
           path: |
@@ -82,7 +84,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install the static build toolchain on the disposable runner
         shell: bash
         run: |
@@ -121,7 +125,7 @@ jobs:
           host_namespace=$(readlink /proc/self/ns/net)
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$1" -- python3 -I -S -B "$2" --stock "$3" --candidate "$4" --candidate-sha256 "$5" --host-network-namespace "$6"' sh \
             "$(id -un)" "$GITHUB_WORKSPACE/tools/cashu-nak-bunker/test_wire.py" "$stock" "$scoped/nak-cashu-bunker" "$digest" "$host_namespace" | tee "$scoped/TEST-WIRE.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cashu-bunker-scope-${{ github.sha }}
           path: |

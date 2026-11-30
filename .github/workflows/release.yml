@@ -1,12 +1,13 @@
 name: Release Linux binaries
 
 on:
+  pull_request:
+    paths: [.github/workflows/release.yml]
   push:
     tags:
       - "v*"
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   rust:
@@ -21,36 +22,97 @@ jobs:
     uses: ./.github/workflows/deployment.yml
     permissions:
       contents: read
-  release:
+  build:
     needs: [rust, security, deployment]
+    if: github.ref_type == 'tag' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Require an integrated source commit
+        if: github.ref_type == 'tag'
         run: git merge-base --is-ancestor HEAD origin/main
 
       - name: Install Rust 1.88
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.88"
 
       - name: Build release binaries
         run: cargo build --release --locked --bins
 
+      - name: Set up Python for release validation
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
       - name: Assemble release artifacts
+        env:
+          RELEASE_LABEL: ${{ github.event_name == 'pull_request' && 'v0.0.0-ci' || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          bash deploy/scripts/package-release.sh target/release "$RUNNER_TEMP/release" "$GITHUB_REF_NAME"
+          bash deploy/scripts/package-release.sh target/release "$RUNNER_TEMP/release" "$RELEASE_LABEL"
           (cd "$RUNNER_TEMP/release" && sha256sum --check SHA256SUMS)
-          python3 deploy/scripts/smoke-release.py "$RUNNER_TEMP/release/lightning-goats-${GITHUB_REF_NAME}-x86_64-linux-gnu.tar.gz" "$(git rev-parse HEAD)"
+          python3 deploy/scripts/smoke-release.py "$RUNNER_TEMP/release/lightning-goats-${RELEASE_LABEL}-x86_64-linux-gnu.tar.gz" "$(git rev-parse HEAD)"
 
+      - name: Attest release files
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: "${{ runner.temp }}/release/*"
+      - name: Store release files for independent verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lightning-goats-release
+          path: "${{ runner.temp }}/release/*"
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: lightning-goats-release
+          path: "${{ runner.temp }}/release"
+      - name: Verify checksums and source provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          sha256sum --strict --check SHA256SUMS
+          for file in *; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
+          done
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: lightning-goats-release
+          path: "${{ runner.temp }}/release"
       - name: Publish GitHub release
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           artifacts: "${{ runner.temp }}/release/*"
           artifactErrorsFailBuild: true

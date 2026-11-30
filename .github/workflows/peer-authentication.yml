@@ -13,14 +13,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install isolated network test tools
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_OS bash deploy/scripts/configure-ci-apt-mirrors.sh
           sudo apt-get update && sudo apt-get install -y wireguard-tools nftables iproute2 iputils-ping
       - name: Verify direct-peer source authentication and rollback
         run: sudo python3 deploy/scripts/verify-wireguard-peer-isolation.py > "$RUNNER_TEMP/PEER-AUTHENTICATION.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: peer-authentication-${{ github.sha }}
           path: ${{ runner.temp }}/PEER-AUTHENTICATION.json

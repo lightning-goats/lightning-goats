@@ -11,7 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y nftables iproute2
       - name: Verify policy transition including established TCP and rollback
         shell: bash
@@ -20,7 +22,7 @@ jobs:
           sudo unshare --net -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin python3 -B deploy/nftables/test-vps-staging-client.py > "$RUNNER_TEMP/VPS-STAGING-TCP.json"
           python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["scope"].startswith("isolated veth TCP")' "$RUNNER_TEMP/VPS-STAGING-TCP.json"
           cat "$RUNNER_TEMP/VPS-STAGING-TCP.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vps-staging-filter-${{ github.sha }}
           path: ${{ runner.temp }}/VPS-STAGING-TCP.json

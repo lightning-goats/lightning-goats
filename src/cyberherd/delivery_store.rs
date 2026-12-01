@@ -45,6 +45,7 @@ pub(crate) struct Job {
     pub signed: Option<String>,
     pub relay: String,
     pub remaining_relays: Vec<String>,
+    had_receipt: bool,
     pub feeding: bool,
 }
 
@@ -234,9 +235,9 @@ impl Store {
             bail!("negative delivery observation");
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        // A waiting branch is rotated; it cannot starve unrelated destinations.
-        // Give an unacknowledged feed a five-minute scheduling advantage over
-        // relay fan-out retries. Aging still gives other eligible work a turn.
+        // Finish first delivery of public notes before spending time on relay
+        // fan-out. Within each priority, rotate by the last attempt so a failing
+        // relay or a waiting branch does not block other messages.
         let rows = sqlx::query(
             "WITH candidates AS (
                 SELECT w.*,m.document_json,m.relays_json,m.created_at,m.source_seq,
@@ -249,8 +250,11 @@ impl Store {
                 WHERE w.owner=? AND (? OR d.destination NOT LIKE 'stream:%') AND w.lease_until<=?
              )
              SELECT * FROM candidates WHERE receipts<json_array_length(relays_json)
-             ORDER BY attempted_at - CASE WHEN receipts=0 AND destination='broadcast:note'
-                                          THEN 300 ELSE 0 END,source_seq,destination LIMIT 32",
+             ORDER BY CASE
+                        WHEN receipts=0 AND destination='broadcast:note' THEN 0
+                        WHEN receipts=0 AND destination NOT LIKE 'stream:%' THEN 1
+                        ELSE 2
+                      END,attempted_at,source_seq,destination LIMIT 32",
         )
         .bind(owner)
         .bind(self.stream_chat)
@@ -260,6 +264,7 @@ impl Store {
         for row in rows {
             let identity: String = row.try_get("identity")?;
             let destination: String = row.try_get("destination")?;
+            let had_receipt = row.try_get::<i64, _>("receipts")? > 0;
             let message: Rendered =
                 serde_json::from_str(&row.try_get::<String, _>("document_json")?)?;
             let relays: Vec<String> =
@@ -351,6 +356,7 @@ impl Store {
                 signed,
                 relay,
                 remaining_relays,
+                had_receipt,
                 feeding: message.broadcast.is_some(),
             }));
         }
@@ -397,8 +403,13 @@ impl Store {
             sqlx::query("INSERT INTO delivery_receipts(owner,identity,destination,relay,acknowledged_at) VALUES(?,?,?,?,?) ON CONFLICT(owner,identity,destination,relay) DO NOTHING")
                 .bind(&job.owner).bind(&job.identity).bind(&job.destination).bind(&job.relay).bind(ack.at()).execute(&mut *tx).await?;
         }
+        let retry_after = match (ack.is_some(), job.had_receipt) {
+            (true, _) => 0,
+            (false, true) => 300,
+            (false, false) => 5,
+        };
         sqlx::query("UPDATE delivery_work SET lease_id=NULL,lease_until=? WHERE owner=? AND identity=? AND destination=?")
-            .bind(now.saturating_add(if ack.is_some(){0}else{5})).bind(&job.owner).bind(&job.identity).bind(&job.destination).execute(&mut *tx).await?;
+            .bind(now.saturating_add(retry_after)).bind(&job.owner).bind(&job.identity).bind(&job.destination).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }

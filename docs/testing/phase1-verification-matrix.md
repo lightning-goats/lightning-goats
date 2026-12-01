@@ -92,6 +92,12 @@ Preserve coverage for:
 - overlay replay/reset/heartbeat/limits, weather units/observation age/regression,
   exact signed Nostr retries, release/installation/credential-isolation checks.
 
+For Nostr note publication, cover invoice-bound Breez and Strike attribution and
+rejection of mismatched settlement evidence. Confirm that a CyberHerd public note
+awaiting its first acknowledgement takes precedence over additional relay attempts
+for acknowledged notes, and that failed fan-out observes its five-minute cooldown
+while retaining the original signed event.
+
 These remain engineering tools, not requirements to re-run every experiment on both
 real hosts before a manually observed pilot. Do not count source review as live evidence.
 

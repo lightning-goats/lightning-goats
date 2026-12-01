@@ -365,9 +365,15 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?
         {
-            if row.try_get::<String, _>("plan_json")? != plan_json
-                || row.try_get::<String, _>("qualification_json")? != qualification_json
-            {
+            let retained: String = row.try_get("qualification_json")?;
+            let same_evidence = retained == qualification_json
+                || (cashu && self.journal_provider != self.policy.scope.provider && {
+                    // The selected journal may already hold this same Cashu grant
+                    // under its original scope. Every other proof field must match.
+                    evidence["provider"] = serde_json::to_value(&self.journal_provider)?;
+                    retained == serde_json::to_string(&evidence)?
+                });
+            if row.try_get::<String, _>("plan_json")? != plan_json || !same_evidence {
                 bail!("payout grant retry changed immutable evidence");
             }
             let grant = decode_grant(&row)?;

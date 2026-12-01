@@ -13,6 +13,7 @@ use crate::{
     nostr_event::VerifiedEvent,
 };
 use anyhow::{Result, bail};
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 
 #[cfg(test)]
 #[path = "delivery_tests.rs"]
@@ -45,10 +46,8 @@ impl RelayAck {
         self.at
     }
 }
-pub(crate) trait Transport {
-    fn after_ack(&self, _relay: &str) -> impl std::future::Future<Output = ()> + Send {
-        std::future::ready(())
-    }
+pub(crate) trait Transport: Sync {
+    fn after_ack(&self, _relay: &str) {}
     fn sign(
         &self,
         unsigned: &Unsigned,
@@ -59,18 +58,24 @@ pub(crate) trait Transport {
         relay: &str,
     ) -> impl std::future::Future<Output = Result<RelayAck>> + Send;
 }
-impl Transport for NakClient {
-    async fn after_ack(&self, relay: &str) {
-        self.advertise_on(relay).await;
+#[derive(Clone)]
+pub(crate) struct NostrTransport {
+    pub nak: NakClient,
+    pub metadata: tokio::sync::mpsc::Sender<String>,
+}
+impl Transport for NostrTransport {
+    fn after_ack(&self, relay: &str) {
+        let _ = self.metadata.try_send(relay.to_owned());
     }
     async fn sign(&self, unsigned: &Unsigned) -> Result<VerifiedEvent> {
-        self.sign_protocol_event(
-            unsigned.kind,
-            unsigned.created_at,
-            &unsigned.content,
-            unsigned.tags.clone(),
-        )
-        .await
+        self.nak
+            .sign_protocol_event(
+                unsigned.kind,
+                unsigned.created_at,
+                &unsigned.content,
+                unsigned.tags.clone(),
+            )
+            .await
     }
     async fn publish(&self, event: &VerifiedEvent, relay: &str) -> Result<RelayAck> {
         crate::zap_receipts::publish_protocol_event(event, relay).await?;
@@ -108,15 +113,7 @@ impl<T: Transport> Worker<T> {
                 self.store
                     .finish_delivery(&job, Some(&ack), calendar::now()?)
                     .await?;
-                // Metadata lookup and publication can time out independently.
-                // Commit the matching relay OK before attempting either.
-                // An unavailable metadata relay must also release this worker
-                // to process the next announcement.
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    self.transport.after_ack(&job.relay),
-                )
-                .await;
+                self.transport.after_ack(&job.relay);
                 Ok(Step::Published)
             }
             Ok(None) => {
@@ -160,7 +157,7 @@ impl<T: Transport> Worker<T> {
         // A failing first relay must not starve other frozen destinations.
         // Keep one signature and a bounded attempt within the 300-second lease.
         tokio::time::timeout(std::time::Duration::from_secs(180), async {
-            for (index, relay) in job.remaining_relays.clone().into_iter().enumerate() {
+            for (index, relays) in relay_batches(&job.remaining_relays).into_iter().enumerate() {
                 if index > 0 {
                     // Respect this role's one-token-per-second read admission.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -168,9 +165,8 @@ impl<T: Transport> Worker<T> {
                 if !permitted(&self.core, job.feeding).await? {
                     return Ok(None);
                 }
-                job.relay = relay;
-                if let Ok(ack) = self.transport.publish(&event, &job.relay).await {
-                    ack.check(&event, &job.relay)?;
+                if let Some((relay, ack)) = first_relay_ack(&self.transport, &event, relays).await {
+                    job.relay = relay;
                     return Ok(Some(ack));
                 }
             }
@@ -184,6 +180,50 @@ impl<T: Transport> Worker<T> {
         .await?
     }
 }
+const RELAYS_PER_BATCH: usize = 8;
+
+/// A write-only broadcaster's response cannot stand in for direct acceptance.
+/// Keep it in its own batch, after eligible direct destinations.
+pub(crate) fn relay_batches(relays: &[String]) -> Vec<Vec<String>> {
+    let (direct, broadcaster): (Vec<_>, Vec<_>) = relays
+        .iter()
+        .cloned()
+        .partition(|relay| !crate::relay_routing::is_broadcaster(relay));
+    let mut batches = Vec::new();
+    for destinations in [direct, broadcaster] {
+        let mut destinations = destinations.into_iter();
+        loop {
+            let batch: Vec<_> = destinations.by_ref().take(RELAYS_PER_BATCH).collect();
+            if batch.is_empty() {
+                break;
+            }
+            batches.push(batch);
+        }
+    }
+    batches
+}
+
+pub(crate) async fn first_relay_ack<T: Transport>(
+    transport: &T,
+    event: &VerifiedEvent,
+    relays: Vec<String>,
+) -> Option<(String, RelayAck)> {
+    let mut attempts = FuturesUnordered::<BoxFuture<'_, Option<(String, RelayAck)>>>::new();
+    for relay in relays {
+        attempts.push(Box::pin(async move {
+            let ack = transport.publish(event, &relay).await.ok()?;
+            ack.check(event, &relay).ok()?;
+            Some((relay, ack))
+        }));
+    }
+    while let Some(result) = attempts.next().await {
+        if result.is_some() {
+            return result;
+        }
+    }
+    None
+}
+
 async fn permitted(core: &Client, confirmed_feeding: bool) -> Result<bool> {
     let state = core.safety().await?;
     Ok(state.nostr_enabled

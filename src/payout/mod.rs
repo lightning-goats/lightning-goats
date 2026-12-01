@@ -1,5 +1,7 @@
 //! Outgoing adapters. No receive-daemon credential or physical capability is
 //! accepted here. Recipient discovery alone never authorizes a transfer.
+#[cfg(unix)]
+pub(crate) mod backend;
 pub mod cashu;
 pub mod cost_recovery;
 pub mod execution;

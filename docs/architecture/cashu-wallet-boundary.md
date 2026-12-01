@@ -1,5 +1,12 @@
 # Cashu wallet and core boundary
 
+The payout daemon uses a wallet backend for fee probes, exact submission,
+replacement fencing, and payment status. Its installed backend uses the
+protected project collector socket. The core still authorizes each spend,
+and the payout journal independently verifies settlement before retaining it.
+The same backend handles member and operator ecash delivery.
+
+
 Implementation checkpoint: 2026-11-16, isolated source only. The
 [implementation plan](../planning/cashu-nutnovember-implementation-plan.md) remains
 the full scope. These modules are not an installed wallet service, enabled

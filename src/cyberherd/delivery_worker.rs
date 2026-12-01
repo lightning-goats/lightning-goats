@@ -13,7 +13,7 @@ use crate::{
     nostr_event::VerifiedEvent,
 };
 use anyhow::{Result, bail};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 
 #[cfg(test)]
 #[path = "delivery_tests.rs"]
@@ -46,7 +46,7 @@ impl RelayAck {
         self.at
     }
 }
-pub(crate) trait Transport {
+pub(crate) trait Transport: Sync {
     fn after_ack(&self, _relay: &str) {}
     fn sign(
         &self,
@@ -157,7 +157,7 @@ impl<T: Transport> Worker<T> {
         // A failing first relay must not starve other frozen destinations.
         // Keep one signature and a bounded attempt within the 300-second lease.
         tokio::time::timeout(std::time::Duration::from_secs(180), async {
-            for (index, relays) in relay_batches(&job.remaining_relays).enumerate() {
+            for (index, relays) in relay_batches(&job.remaining_relays).into_iter().enumerate() {
                 if index > 0 {
                     // Respect this role's one-token-per-second read admission.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -166,7 +166,7 @@ impl<T: Transport> Worker<T> {
                     return Ok(None);
                 }
                 if let Some((relay, ack)) = first_relay_ack(&self.transport, &event, relays).await {
-                    job.relay = relay.clone();
+                    job.relay = relay;
                     return Ok(Some(ack));
                 }
             }
@@ -184,32 +184,38 @@ const RELAYS_PER_BATCH: usize = 8;
 
 /// A write-only broadcaster's response cannot stand in for direct acceptance.
 /// Keep it in its own batch, after eligible direct destinations.
-pub(crate) fn relay_batches(relays: &[String]) -> impl Iterator<Item = Vec<&String>> {
+pub(crate) fn relay_batches(relays: &[String]) -> Vec<Vec<String>> {
     let (direct, broadcaster): (Vec<_>, Vec<_>) = relays
         .iter()
+        .cloned()
         .partition(|relay| !crate::relay_routing::is_broadcaster(relay));
-    fn batches(relays: Vec<&String>) -> impl Iterator<Item = Vec<&String>> {
-        let mut relays = relays.into_iter();
-        std::iter::from_fn(move || {
-            let batch: Vec<_> = relays.by_ref().take(RELAYS_PER_BATCH).collect();
-            (!batch.is_empty()).then_some(batch)
-        })
+    let mut batches = Vec::new();
+    for destinations in [direct, broadcaster] {
+        let mut destinations = destinations.into_iter();
+        loop {
+            let batch: Vec<_> = destinations.by_ref().take(RELAYS_PER_BATCH).collect();
+            if batch.is_empty() {
+                break;
+            }
+            batches.push(batch);
+        }
     }
-    batches(direct).chain(batches(broadcaster))
+    batches
 }
 
-pub(crate) async fn first_relay_ack<'a, T: Transport>(
+pub(crate) async fn first_relay_ack<T: Transport>(
     transport: &T,
     event: &VerifiedEvent,
-    relays: Vec<&'a String>,
-) -> Option<(&'a String, RelayAck)> {
-    let mut attempts = stream::iter(relays)
-        .map(|relay| async move {
-            let ack = transport.publish(event, relay).await.ok()?;
-            ack.check(event, relay).ok()?;
+    relays: Vec<String>,
+) -> Option<(String, RelayAck)> {
+    let mut attempts = FuturesUnordered::<BoxFuture<'_, Option<(String, RelayAck)>>>::new();
+    for relay in relays {
+        attempts.push(Box::pin(async move {
+            let ack = transport.publish(event, &relay).await.ok()?;
+            ack.check(event, &relay).ok()?;
             Some((relay, ack))
-        })
-        .buffer_unordered(RELAYS_PER_BATCH);
+        }));
+    }
     while let Some(result) = attempts.next().await {
         if result.is_some() {
             return result;

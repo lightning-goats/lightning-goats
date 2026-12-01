@@ -74,7 +74,7 @@ impl<T: Transport> Worker<T> {
         // A failing first relay must not starve other frozen destinations.
         // Keep one signature and a bounded attempt within the 300-second lease.
         tokio::time::timeout(std::time::Duration::from_secs(180), async {
-            for (index, relays) in relay_batches(&job.remaining_relays).enumerate() {
+            for (index, relays) in relay_batches(&job.remaining_relays).into_iter().enumerate() {
                 if index > 0 {
                     // Respect this role's one-token-per-second read admission.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -83,7 +83,7 @@ impl<T: Transport> Worker<T> {
                     return Ok(None);
                 }
                 if let Some((relay, ack)) = first_relay_ack(&self.transport, &event, relays).await {
-                    job.relay = relay.clone();
+                    job.relay = relay;
                     return Ok(Some(ack));
                 }
             }

@@ -14,13 +14,19 @@ esac
 # Check reachability before selecting a mirror; APT still verifies Ubuntu's
 # signed Release metadata and package hashes using the runner's existing keys.
 # No IP pinning, DNS override, unsigned repository or TLS exception is used.
-for mirror in https://mirrors.edge.kernel.org/ubuntu https://archive.ubuntu.com/ubuntu https://security.ubuntu.com/ubuntu; do
-  if curl --fail --silent --show-error --head --connect-timeout 3 --max-time 8 \
+reachable=()
+for mirror in https://archive.ubuntu.com/ubuntu https://security.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
+  if curl --fail --silent --show-error --head --connect-timeout 12 --max-time 20 \
+      --retry 1 --retry-delay 1 --retry-max-time 42 \
       "${mirror}/dists/${VERSION_CODENAME}/InRelease" > /dev/null; then
-    printf '%s\n' "$mirror" > /etc/apt/apt-mirrors.txt
-    echo "Selected reachable Ubuntu mirror: $mirror"
-    exit 0
+    reachable+=("$mirror")
   fi
 done
-echo 'No configured Ubuntu mirror is reachable; dependency installation refused' >&2
-exit 1
+if (( ${#reachable[@]} == 0 )); then
+  echo 'No configured Ubuntu mirror is reachable; dependency installation refused' >&2
+  exit 1
+fi
+# APT's mirror transport can use another healthy mirror if a selected mirror
+# stops serving packages after the InRelease probe.
+printf '%s\n' "${reachable[@]}" > /etc/apt/apt-mirrors.txt
+printf 'Selected reachable Ubuntu mirror: %s\n' "${reachable[@]}"

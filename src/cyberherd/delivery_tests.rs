@@ -1954,6 +1954,110 @@ async fn public_targets_distinguish_unknown_from_fresh_empty_and_do_not_reuse_fa
 }
 
 #[tokio::test]
+async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
+    let f = Fixture::new().await;
+    let store = f.store.clone().with_stream_chat(false);
+    let now = calendar::now().unwrap();
+    let relays = [
+        "wss://relay.damus.io/".into(),
+        "wss://relay.artx.market/".into(),
+    ];
+    let transport = Fake::default();
+    f.apply("join-with-stale-fanout", 34).await;
+    while store
+        .queue_next_delivery(&f.owner, &relays, now)
+        .await
+        .unwrap()
+    {}
+
+    let old = store
+        .reserve_delivery(&f.owner, now)
+        .await
+        .unwrap()
+        .unwrap();
+    let signed = transport.sign(&old.unsigned).await.unwrap();
+    let raw = store.save_delivery_signature(&old, &signed).await.unwrap();
+    let ack = RelayAck::synthetic(&signed, &old.relay);
+    store.finish_delivery(&old, Some(&ack), now).await.unwrap();
+    let fanout = store
+        .reserve_delivery(&f.owner, now + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fanout.identity, old.identity);
+    assert_ne!(fanout.relay, old.relay);
+    store.finish_delivery(&fanout, None, now + 1).await.unwrap();
+    assert!(
+        store
+            .reserve_delivery(&f.owner, now + 6)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    f.apply("new-note-with-transient-failure", 34).await;
+    while store
+        .queue_next_delivery(&f.owner, &relays, now + 7)
+        .await
+        .unwrap()
+    {}
+    let new = store
+        .reserve_delivery(&f.owner, now + 7)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(new.identity, old.identity);
+    store.finish_delivery(&new, None, now + 7).await.unwrap();
+
+    let retry = store
+        .reserve_delivery(&f.owner, now + 301)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.identity, new.identity);
+    assert_eq!(retry.unsigned, new.unsigned);
+    let fanout_retry = store
+        .reserve_delivery(&f.owner, now + 301)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fanout_retry.identity, old.identity);
+    assert_eq!(fanout_retry.signed.as_deref(), Some(raw.as_str()));
+    let signed = transport.sign(&retry.unsigned).await.unwrap();
+    store
+        .save_delivery_signature(&retry, &signed)
+        .await
+        .unwrap();
+    let ack = RelayAck {
+        event_id: signed.event().id.clone(),
+        relay: retry.relay.clone(),
+        at: now + 301,
+    };
+    store
+        .finish_delivery(&retry, Some(&ack), now + 301)
+        .await
+        .unwrap();
+    store
+        .finish_delivery(&fanout_retry, None, now + 301)
+        .await
+        .unwrap();
+
+    let newer_fanout = store
+        .reserve_delivery(&f.owner, now + 3602)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(newer_fanout.identity, new.identity);
+    assert!(
+        store
+            .reserve_delivery(&f.owner, now + 3602)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn failed_first_relay_does_not_starve_note_or_chat_and_keeps_exact_signature() {
     let f = Fixture::new().await;
     f.apply("join-fallback", 34).await;

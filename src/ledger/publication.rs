@@ -34,6 +34,7 @@ pub struct PublicationWork {
 pub(super) struct Progress {
     cursor: i64,
     plans: std::collections::BTreeMap<String, Vec<String>>,
+    retired: std::collections::BTreeSet<String>,
     routes: std::collections::BTreeMap<(String, String), Route>,
 }
 #[derive(Debug, Default)]
@@ -62,10 +63,21 @@ impl Progress {
                 let kind: String = row.try_get("event_type")?;
                 let raw: String = row.try_get("payload_json")?;
                 match kind.as_str() {
+                    "nostr_publication_retired" => {
+                        let retirement: serde_json::Value = serde_json::from_str(&raw)?;
+                        let event_id = retirement["event_id"]
+                            .as_str()
+                            .ok_or_else(|| anyhow::anyhow!("invalid publication retirement"))?;
+                        self.routes.retain(|(id, _), _| id != event_id);
+                        self.retired.insert(event_id.into());
+                    }
                     "nostr_publication_plan" | "nostr_publication_plan_extension" => {
                         let plan: Plan = serde_json::from_str(&raw)?;
                         let saved = self.plans.entry(plan.event_id.clone()).or_default();
                         for relay in plan.relays {
+                            if self.retired.contains(&plan.event_id) {
+                                break;
+                            }
                             if !saved.contains(&relay) {
                                 saved.push(relay.clone());
                             }
@@ -80,11 +92,15 @@ impl Progress {
                     }
                     "nostr_publication_attempt" => {
                         let attempt: Attempt = serde_json::from_str(&raw)?;
-                        let route = self
-                            .routes
-                            .get_mut(&(attempt.event_id.clone(), attempt.relay.clone()))
-                            .ok_or_else(|| anyhow::anyhow!("publication attempt has no plan"))?;
-                        route.attempt = Some(attempt);
+                        if !self.retired.contains(&attempt.event_id) {
+                            let route = self
+                                .routes
+                                .get_mut(&(attempt.event_id.clone(), attempt.relay.clone()))
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("publication attempt has no plan")
+                                })?;
+                            route.attempt = Some(attempt);
+                        }
                     }
                     "nostr_publication_ack" => {
                         let ack: serde_json::Value = serde_json::from_str(&raw)?;
@@ -94,9 +110,11 @@ impl Progress {
                         let relay = ack["relay"]
                             .as_str()
                             .ok_or_else(|| anyhow::anyhow!("invalid publication ACK"))?;
-                        self.routes
-                            .remove(&(event.into(), relay.into()))
-                            .ok_or_else(|| anyhow::anyhow!("publication ACK has no plan"))?;
+                        if !self.retired.contains(event) {
+                            self.routes
+                                .remove(&(event.into(), relay.into()))
+                                .ok_or_else(|| anyhow::anyhow!("publication ACK has no plan"))?;
+                        }
                     }
                     _ => {}
                 }
@@ -115,7 +133,7 @@ impl LedgerStore {
             .fetch_all(&self.pool).await?;
         for r in rows {
             let event_id: String = r.try_get("event_id")?;
-            if !progress.plans.contains_key(&event_id) {
+            if !progress.plans.contains_key(&event_id) && !progress.retired.contains(&event_id) {
                 return Ok(Some(OutboxEntry {
                     event_id,
                     signed_event_json: r.try_get("signed_event_json")?,
@@ -133,7 +151,7 @@ impl LedgerStore {
         };
         let mut progress = self.publication.lock().await;
         progress.refresh(&self.pool).await?;
-        if progress.plans.contains_key(event_id) {
+        if progress.plans.contains_key(event_id) || progress.retired.contains(event_id) {
             return Ok(());
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -167,10 +185,20 @@ impl LedgerStore {
                 r.order,
             )
         });
-        for ((event_id, relay), route) in candidates {
+        let mut expired = Vec::new();
+        let mut work = None;
+        for (key @ (event_id, relay), route) in candidates {
             // Point lookup, including suppression, before any publication lease.
-            let raw: Option<String> = sqlx::query_scalar("SELECT o.signed_event_json FROM message_outbox o WHERE o.event_id=? AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)").bind(event_id).fetch_optional(&self.pool).await?;
-            let Some(signed_json) = raw else { continue };
+            let outbox: Option<(String, bool)> = sqlx::query_as("SELECT o.signed_event_json, COALESCE(o.published_at<=? AND CASE WHEN json_valid(o.signed_event_json) THEN json_extract(o.signed_event_json,'$.kind')=1 ELSE 0 END,0) FROM message_outbox o WHERE o.event_id=? AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)")
+                .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))
+                .bind(event_id).fetch_optional(&self.pool).await?;
+            let Some((signed_json, fanout_expired)) = outbox else {
+                continue;
+            };
+            if fanout_expired {
+                expired.push(key.clone());
+                continue;
+            }
             let attempt = Attempt {
                 event_id: event_id.clone(),
                 relay: relay.clone(),
@@ -184,15 +212,19 @@ impl LedgerStore {
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             append_event_in_transaction(&mut tx, "nostr_publication_attempt", &attempt).await?;
             tx.commit().await?;
-            return Ok(Some(PublicationWork {
+            work = Some(PublicationWork {
                 event_id: attempt.event_id,
                 signed_json,
                 relay: attempt.relay,
                 lease: attempt.lease,
                 attempt: attempt.attempt,
-            }));
+            });
+            break;
         }
-        Ok(None)
+        for route in expired {
+            progress.routes.remove(&route);
+        }
+        Ok(work)
     }
     pub async fn finish_publication(
         &self,
@@ -205,6 +237,9 @@ impl LedgerStore {
         }
         let mut progress = self.publication.lock().await;
         progress.refresh(&self.pool).await?;
+        if progress.retired.contains(&job.event_id) {
+            return Ok(());
+        }
         let Some(route) = progress
             .routes
             .get(&(job.event_id.clone(), job.relay.clone()))
@@ -247,6 +282,77 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn acknowledged_note_fanout_expires_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("core.db").display());
+        let db = LedgerStore::connect(&url).await.unwrap();
+        let seq = db.append_event("test", &()).await.unwrap();
+        db.enqueue_signed_message(seq, "note", r#"{"kind":1}"#)
+            .await
+            .unwrap();
+        let relays = ["wss://a.example/".into(), "wss://b.example/".into()];
+        db.plan_publication("note", &relays).await.unwrap();
+        let direct = db.reserve_publication(100).await.unwrap().unwrap();
+        db.finish_publication(&direct, true, 100).await.unwrap();
+        let within_window = db.reserve_publication(3000).await.unwrap().unwrap();
+        assert_ne!(within_window.relay, direct.relay);
+        drop(db);
+        let db = LedgerStore::connect(&url).await.unwrap();
+        assert!(db.reserve_publication(3700).await.unwrap().is_none());
+        assert!(db.reserve_publication(3800).await.unwrap().is_none());
+        assert!(db.next_outbox_entry().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn operator_retirement_prevents_planning_and_retries_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("core.db").display());
+        let db = LedgerStore::connect(&url).await.unwrap();
+        let relays = ["wss://direct.example/".into()];
+        for event_id in ["planned", "unplanned"] {
+            let seq = db.append_event("test", &()).await.unwrap();
+            db.enqueue_signed_message(seq, event_id, "original signed bytes")
+                .await
+                .unwrap();
+        }
+        db.plan_publication("planned", &relays).await.unwrap();
+        let job = db.reserve_publication(100).await.unwrap().unwrap();
+        for event_id in ["planned", "unplanned"] {
+            db.append_event(
+                "nostr_publication_retired",
+                &serde_json::json!({"event_id": event_id, "reason": "operator_queue_clear"}),
+            )
+            .await
+            .unwrap();
+        }
+        db.finish_publication(&job, true, 100).await.unwrap();
+        drop(db);
+
+        let db = LedgerStore::connect(&url).await.unwrap();
+        assert!(db.unplanned_publication().await.unwrap().is_none());
+        assert!(db.reserve_publication(200).await.unwrap().is_none());
+        let retained: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(retained, 2);
+
+        let seq = db.append_event("test", &()).await.unwrap();
+        db.enqueue_signed_message(seq, "new", "new signed bytes")
+            .await
+            .unwrap();
+        assert_eq!(
+            db.unplanned_publication().await.unwrap().unwrap().event_id,
+            "new"
+        );
+        db.plan_publication("new", &relays).await.unwrap();
+        assert_eq!(
+            db.reserve_publication(200).await.unwrap().unwrap().event_id,
+            "new"
+        );
+    }
+
     #[tokio::test]
     async fn acknowledged_relays_survive_restart_while_other_relays_retry_without_starving_new_notes()
      {

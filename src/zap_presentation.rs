@@ -16,8 +16,8 @@ impl ZapAttribution {
         let Some(zap) = &payment.zap else {
             return Ok(None);
         };
-        if payment.source != "strike" {
-            bail!("zap presentation requires authoritative Strike settlement");
+        if !matches!(payment.source.as_str(), "strike" | "breez") {
+            bail!("zap presentation requires an authoritative Lightning settlement");
         }
         let request = ZapRequest::validate(
             &zap.request_json,
@@ -170,6 +170,20 @@ mod tests {
             }
             assert!(ZapAttribution::from_payment(&forged).is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn breez_settled_zaps_keep_verified_attribution_and_provider_identity() {
+        let mut payment = payment(false);
+        let strike = ZapAttribution::from_payment(&payment).unwrap().unwrap();
+        payment.source = "breez".into();
+        let breez = ZapAttribution::from_payment(&payment).unwrap().unwrap();
+        assert_eq!(breez.sender(), strike.sender());
+        assert_eq!(breez.amount_sats(), strike.amount_sats());
+        assert_ne!(breez.identity(), strike.identity());
+
+        payment.payment_hash = Some("33".repeat(32));
+        assert!(ZapAttribution::from_payment(&payment).is_err());
     }
 
     #[test]

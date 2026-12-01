@@ -8,9 +8,6 @@ map $http_upgrade $goats_mint_connection {
 upstream goats_cashu_mint {
     server unix:/run/lightning-goats-reserve/mainnet/mint/http.sock;
 }
-upstream goats_reserve_receive {
-    server unix:/run/lightning-goats-reserve/mainnet/receive/http.sock;
-}
 
 server {
     listen 10.8.0.6:8792 ssl;
@@ -40,12 +37,6 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
     client_max_body_size 16k;
     access_log off;
-    location = /wallet/health { proxy_pass http://goats_reserve_receive/health; }
-    location = /wallet/v1/invoices { proxy_pass http://goats_reserve_receive/v1/invoices; }
-    location ~ "^/wallet/v1/invoices/[0-9a-f]{64}$" {
-        rewrite ^/wallet(/.*)$ $1 break;
-        proxy_pass http://goats_reserve_receive;
-    }
     location = /private/v1/project-quotes { proxy_pass http://goats_cashu_mint; }
     location / { return 404; }
 }

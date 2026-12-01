@@ -49,7 +49,7 @@ pub(super) struct Progress {
 }
 #[derive(Debug, Default)]
 struct Route {
-    order: i64,
+    order: (i64, usize),
     supplemental: bool,
     attempt: Option<Attempt>,
 }
@@ -94,7 +94,7 @@ impl Progress {
                             self.discovery.insert(plan.event_id.clone(), until);
                         }
                         let saved = self.plans.entry(plan.event_id.clone()).or_default();
-                        for relay in plan.relays {
+                        for (position, relay) in plan.relays.into_iter().enumerate() {
                             if self.retired.contains(&plan.event_id) {
                                 break;
                             }
@@ -104,7 +104,7 @@ impl Progress {
                             self.routes
                                 .entry((plan.event_id.clone(), relay))
                                 .or_insert(Route {
-                                    order: seq,
+                                    order: (seq, position),
                                     supplemental: extension,
                                     ..Default::default()
                                 });
@@ -424,6 +424,37 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn first_direct_slots_keep_configured_relay_order_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("core.db").display());
+        let db = LedgerStore::connect(&url).await.unwrap();
+        let seq = db.append_event("test", &()).await.unwrap();
+        db.enqueue_signed_message(seq, "note", r#"{"kind":1}"#)
+            .await
+            .unwrap();
+        let plan = [
+            "wss://preferred.example/".to_owned(),
+            "wss://backup.example/".to_owned(),
+            "wss://cold.example/".to_owned(),
+            "wss://another.example/".to_owned(),
+        ];
+        db.plan_publication_for_discovery("note", &plan, 100)
+            .await
+            .unwrap();
+        drop(db);
+
+        let db = LedgerStore::connect(&url).await.unwrap();
+        for relay in plan.iter().take(3) {
+            let job = db
+                .reserve_publication_for(101, Some(PublicationLane::FirstDirect))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&job.relay, relay);
+        }
+    }
+
     #[tokio::test]
     async fn discovery_survives_first_ack_and_reopen_without_replacing_the_base_plan() {
         let dir = tempfile::tempdir().unwrap();

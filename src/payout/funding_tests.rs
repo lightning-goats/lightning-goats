@@ -1605,7 +1605,10 @@ async fn core_role_reads_are_separate_from_intake_and_never_enable_execution_by_
             socket: f.root.path().join("bridge.sock"),
             peer_uid: if payout { uid + 1 } else { uid },
             group_gid: gid,
-            reward_policy: Some(f.policy.clone()),
+            reward_policy: Some(RewardPolicy {
+                funding_source: crate::reward_funding::RewardFundingSource::RetainedCashu,
+                ..f.policy.clone()
+            }),
             payout_peer_uid: Some(if payout { uid } else { uid + 1 }),
             delegated_feeder_messages: false,
             payout_execution_enabled: enabled,
@@ -1621,6 +1624,7 @@ async fn core_role_reads_are_separate_from_intake_and_never_enable_execution_by_
             let page = page.unwrap();
             // Legacy funding reads never authorize execution.
             assert!(!page.page().execution_enabled);
+            assert!(!page.page().cashu_invoice_enabled);
             assert_eq!(page.page().nostr_enabled, mode.nostr_enabled());
             assert!(client.events(None, 0, 1).await.is_err());
             assert!(

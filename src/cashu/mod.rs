@@ -24,4 +24,5 @@ pub mod financial_release;
 pub mod operator_settlement;
 
 #[cfg(unix)]
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub mod operator_reconciliation;

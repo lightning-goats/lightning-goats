@@ -21,6 +21,7 @@ pub const REQUIRED_PHASE1_LIGHTNING_USERS: [&str; 6] =
 pub struct AppConfig {
     pub service: ServiceConfig,
     pub database: DatabaseConfig,
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub strike: Option<StrikeConfig>,
     pub lnurl: LnurlConfig,
     #[serde(default)]
@@ -78,6 +79,7 @@ impl AppConfig {
         }
         crate::sqlite::durable_options(&self.database.url).context("invalid database.url")?;
 
+        #[cfg(any(test, feature = "legacy-strike-recovery"))]
         if let Some(strike) = &self.strike {
             let strike_url = Url::parse(&strike.api_url).context("invalid strike.api_url")?;
             if strike_url.scheme() != "https" || strike_url.host_str().is_none() {
@@ -317,6 +319,7 @@ impl RuntimeMode {
     }
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize)]
 pub struct StrikeConfig {
     pub api_url: String,

@@ -235,19 +235,27 @@ impl Progress {
 }
 
 pub struct Reader {
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     client: crate::strike::StrikeClient,
     account_id: Uuid,
 }
 impl Reader {
+    #[cfg(not(any(test, feature = "legacy-strike-recovery")))]
+    pub(crate) async fn verify(&self, _packet: &Packet) -> Result<VerifiedRow> {
+        bail!("historical payout verification requires the offline recovery build");
+    }
+
     pub(crate) fn account_id(&self) -> Uuid {
         self.account_id
     }
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub fn new(client: crate::strike::StrikeClient, account_id: Uuid) -> Result<Self> {
         if account_id.is_nil() {
             bail!("outcome verification requires pinned account label");
         }
         Ok(Self { client, account_id })
     }
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn verify(&self, packet: &Packet) -> Result<VerifiedRow> {
         let binding = packet.validate()?;
         if matches!(

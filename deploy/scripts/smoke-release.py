@@ -16,6 +16,10 @@ import tempfile
 
 
 BINARIES = {"lightning-goatsd", "lightning-goatsctl", "lightning-goats-gateway"}
+OFFLINE_RECOVERY_FILES = {
+    "deploy/scripts/install-strike-key.sh",
+    "deploy/cyberherd/failed-cost-review@.service.example",
+}
 REQUIRED = BINARIES | {
     "BUILD-INFO.txt", "Cargo.lock", "AGENTS.md",
     "deploy/nginx/lightning-goats-http.conf.example",
@@ -59,6 +63,8 @@ def verify_archive(archive, source_commit, root):
             if not member.isfile() or member.size > 256 * 1024 * 1024:
                 raise ValueError("Unsupported archive member")
             name = str(path)
+            if name in OFFLINE_RECOVERY_FILES:
+                raise ValueError("Release includes offline Strike recovery files")
             if name in files:
                 raise ValueError("Duplicate archive member")
             if len(files) >= 4096 or sum(files.values()) + member.size > 512 * 1024 * 1024:
@@ -106,6 +112,17 @@ def verify_and_smoke(archive, source_commit):
             )
             if not result.stdout.strip():
                 raise ValueError(f"Empty --help output: {name}")
+            if name == "lightning-goatsctl" and any(
+                command in result.stdout.split()
+                for command in (
+                    "reconcile-historical-receive",
+                    "verify-restored-cashu-strike",
+                    "failed-cost-template",
+                    "reconcile-failed-cost",
+                    "reconcile-cashu-settlement",
+                )
+            ):
+                raise ValueError("Release contains offline Strike recovery commands")
 
 
 if __name__ == "__main__":

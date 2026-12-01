@@ -26,6 +26,7 @@ pub struct TreasuryPlan {
 
 #[cfg(unix)]
 #[derive(Clone, Copy, serde::Serialize)]
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub(crate) struct TreasurySettlementState {
     pub(crate) strike_deposit_retained: bool,
     pub(crate) wallet_report_retained: bool,
@@ -40,6 +41,7 @@ impl LedgerStore {
     }
 
     #[cfg(unix)]
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn treasury_settlement_state(
         &self,
         issued: &Issued,
@@ -265,6 +267,7 @@ impl LedgerStore {
         }))
     }
 
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn cashu_treasury_for_receive(&self, request: Uuid) -> Result<Option<Intent>> {
         let id: Option<String> = sqlx::query_scalar(
             "SELECT intent_id FROM cashu_treasury_issuances WHERE receive_request_id=?",
@@ -278,6 +281,7 @@ impl LedgerStore {
         }
     }
 
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn record_cashu_treasury_deposit(
         &self,
         intent: &Intent,

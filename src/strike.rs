@@ -1,13 +1,21 @@
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use std::{net::IpAddr, str::FromStr, time::Duration};
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use anyhow::{Context, Result, bail};
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use reqwest::{Client, StatusCode, Url};
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use serde_json::json;
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use sha2::Sha256;
 use uuid::Uuid;
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use zeroize::Zeroizing;
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use crate::{
     config::StrikeConfig,
     domain::payment::SettledPayment,
@@ -15,12 +23,14 @@ use crate::{
     secrets::read_systemd_credential,
 };
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, feature = "legacy-strike-recovery")))]
 #[path = "strike_cashu.rs"]
 mod cashu_treasury;
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 const STRIKE_SOURCE: &str = "strike";
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Clone)]
 pub struct StrikeClient {
     client: Client,
@@ -64,6 +74,7 @@ pub struct StrikeCompletedReceiveEvent {
     pub receive_id: Uuid,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconciledStrikeReceive {
     pub receive_request_id: Uuid,
@@ -77,6 +88,7 @@ pub struct ReconciledStrikeReceive {
     conversion_rate: Option<ProviderConversion>,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 impl StrikeClient {
     pub(crate) async fn verify_payout_payment(
         &self,
@@ -652,6 +664,7 @@ impl StrikeRuntime {
     }
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 impl StrikeClient {
     pub async fn reconcile_original_receive(
         &self,
@@ -765,6 +778,7 @@ struct StrikeAmount<'a> {
     currency: &'a str,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiveRequestResponse {
@@ -778,6 +792,7 @@ pub struct ReceiveRequestResponse {
     bolt11: Option<Bolt11ReceiveRequest>,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Bolt11ReceiveRequest {
@@ -791,12 +806,14 @@ struct Bolt11ReceiveRequest {
     payment_hash: String,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct ProviderAmount {
     amount: String,
     currency: String,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ProviderConversion {
@@ -805,12 +822,14 @@ struct ProviderConversion {
     target_currency: String,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Deserialize)]
 struct StrikeReceivePage {
     #[serde(default)]
     items: Vec<StrikeReceive>,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StrikeReceive {
@@ -830,6 +849,7 @@ pub struct StrikeReceive {
     lightning: Option<LightningReceive>,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LightningReceive {
@@ -839,6 +859,7 @@ struct LightningReceive {
     payment_hash: String,
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_provider_url(url: &Url) -> Result<()> {
     if url.host_str().is_none() {
         bail!("Strike API URL is missing a host");
@@ -861,6 +882,7 @@ fn validate_provider_url(url: &Url) -> Result<()> {
     bail!("Strike API URL must use HTTPS (HTTP is allowed only for loopback tests)")
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_receive_request_response(
     response: &ReceiveRequestResponse,
     amount_msat: u64,
@@ -912,6 +934,7 @@ fn validate_receive_request_response(
     Ok(verified)
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_stored_request(
     response: &ReceiveRequestResponse,
     stored: &StoredStrikeReceiveRequest,
@@ -936,6 +959,7 @@ fn validate_stored_request(
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_hex32(value: &str, field: &str) -> Result<()> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         bail!("{field} must be a 32-byte hex string");
@@ -943,6 +967,7 @@ fn validate_hex32(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_provider_amount(amount: &ProviderAmount) -> Result<()> {
     if !matches!(
         amount.currency.as_str(),
@@ -953,6 +978,7 @@ fn validate_provider_amount(amount: &ProviderAmount) -> Result<()> {
     validate_decimal_evidence(&amount.amount)
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_decimal_evidence(value: &str) -> Result<()> {
     let mut parts = value.split('.');
     let whole = parts.next().unwrap_or("");
@@ -977,6 +1003,7 @@ fn msat_to_btc_decimal(msat: u64) -> String {
     format!("{whole}.{fraction:011}")
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub(crate) fn btc_decimal_to_msat(value: &str) -> Result<u64> {
     let value = value.trim();
     if value.is_empty() || value.starts_with('-') || value.starts_with('+') {

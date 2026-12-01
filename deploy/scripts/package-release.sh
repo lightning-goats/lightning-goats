@@ -24,7 +24,9 @@ for binary in lightning-goatsd lightning-goatsctl lightning-goats-gateway; do
     install -m 0755 "$BIN_DIR/$binary" "$OUTPUT/$binary"
 done
 git -C "$REPO" archive "$SOURCE" -- deploy docs web migrations vendor AGENTS.md Cargo.lock Cargo.toml |
-    tar -xf - -C "$STAGE"
+    tar --exclude='deploy/scripts/install-strike-key.sh' \
+        --exclude='deploy/cyberherd/failed-cost-review@.service.example' \
+        -xf - -C "$STAGE"
 python3 -B "$STAGE/deploy/scripts/verify-sqlite-vendor.py" "$STAGE"
 {
     printf 'source_commit=%s\nversion=%s\ntarget=x86_64-unknown-linux-gnu\n' "$SOURCE" "$VERSION"

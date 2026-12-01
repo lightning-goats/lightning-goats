@@ -323,7 +323,7 @@ pub(crate) struct VerifiedRow {
 impl VerifiedRow {
     pub(crate) async fn from_member_ecash(
         packet: &Packet,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &crate::config::ProjectCollectorConfig,
     ) -> Result<Self> {
         packet.validate()?;
         let Disposition::MemberEcash {
@@ -358,7 +358,7 @@ impl VerifiedRow {
     }
     pub async fn from_reclaim(
         packet: &Packet,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &crate::config::ProjectCollectorConfig,
     ) -> Result<Self> {
         packet.validate()?;
         let r = &packet.header.reservation;
@@ -381,7 +381,7 @@ impl VerifiedRow {
     pub async fn from_cashu(
         packet: &Packet,
         claim: &crate::payout::cashu::ExecutionRequest,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &crate::config::ProjectCollectorConfig,
     ) -> Result<Self> {
         packet.validate()?;
         let Disposition::CashuPaid {

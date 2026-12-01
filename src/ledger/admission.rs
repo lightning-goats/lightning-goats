@@ -4,7 +4,7 @@ use anyhow::Result;
 use uuid::Uuid;
 
 impl LedgerStore {
-    pub(crate) async fn prepare_breez_invoice(
+    pub(crate) async fn prepare_project_invoice(
         &self,
         id: Uuid,
         intent: &serde_json::Value,
@@ -17,7 +17,7 @@ impl LedgerStore {
         Ok(())
     }
 
-    pub(crate) async fn bind_breez_invoice(
+    pub(crate) async fn bind_project_invoice(
         &self,
         id: Uuid,
         invoice: &str,
@@ -83,20 +83,20 @@ mod tests {
         let ledger = LedgerStore::connect(&url).await.unwrap();
         let intent = serde_json::json!({"user":"dexter","credit_pool":"herd","amount_sat":10});
         let id = Uuid::new_v4();
-        ledger.prepare_breez_invoice(id, &intent).await.unwrap();
+        ledger.prepare_project_invoice(id, &intent).await.unwrap();
         let hash = "ab".repeat(32);
         ledger
-            .bind_breez_invoice(id, "invoice", &hash)
+            .bind_project_invoice(id, "invoice", &hash)
             .await
             .unwrap();
         let reopened = LedgerStore::connect(&url).await.unwrap();
         reopened
-            .bind_breez_invoice(id, "invoice", &hash)
+            .bind_project_invoice(id, "invoice", &hash)
             .await
             .unwrap();
         assert!(
             reopened
-                .bind_breez_invoice(id, "changed", &hash)
+                .bind_project_invoice(id, "changed", &hash)
                 .await
                 .is_err()
         );
@@ -117,10 +117,13 @@ mod tests {
             .await
             .unwrap();
         let other = Uuid::new_v4();
-        ledger.prepare_breez_invoice(other, &intent).await.unwrap();
+        ledger
+            .prepare_project_invoice(other, &intent)
+            .await
+            .unwrap();
         assert!(
             ledger
-                .bind_breez_invoice(other, "other", &other_hash)
+                .bind_project_invoice(other, "other", &other_hash)
                 .await
                 .is_err()
         );

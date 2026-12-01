@@ -1,5 +1,12 @@
 # Cashu wallet and core boundary
 
+The project invoice collector requests the signed invoice and proof claim
+through the configured mint. Its provider-neutral interface handles Lightning
+Address contributions, zaps, contact fees, and treasury conversions.
+The older collector configuration spelling remains readable. Retained invoice
+tables and receipt source labels keep their original names for journal replay
+and historical consumers.
+
 The payout daemon uses a wallet backend for fee probes, exact submission,
 replacement fencing, and payment status. Its installed backend uses the
 protected project collector socket. The core still authorizes each spend,

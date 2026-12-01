@@ -234,7 +234,7 @@ impl LedgerStore {
         policy: &crate::reward_funding::RewardPolicy,
         enabled: bool,
         nostr_enabled: bool,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &crate::config::ProjectCollectorConfig,
     ) -> Result<i64> {
         if !enabled || (request.nip57 && !nostr_enabled) {
             bail!("Cashu replacement execution disabled");
@@ -270,7 +270,7 @@ impl LedgerStore {
         original_id: Uuid,
         candidate: &ExecutionRequest,
         collector_unreserved: bool,
-        collector: Option<&crate::config::BreezCollectorConfig>,
+        collector: Option<&crate::config::ProjectCollectorConfig>,
     ) -> Result<bool> {
         let expiry = candidate.validate()?;
         let id = candidate.disposition_id.to_string();

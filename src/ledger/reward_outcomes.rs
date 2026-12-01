@@ -52,7 +52,7 @@ impl LedgerStore {
     pub async fn reconcile_cashu_outcome(
         &self,
         packet: &Packet,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &crate::config::ProjectCollectorConfig,
     ) -> Result<Progress> {
         packet.validate()?;
         let mut tx = self.pool.begin().await?;

@@ -1,7 +1,6 @@
 mod admission;
 mod checkout;
 pub(crate) use checkout::FeedingQuote;
-mod breez;
 #[cfg(unix)]
 mod cashu;
 #[cfg(unix)]
@@ -40,6 +39,7 @@ mod outbox;
 mod publication;
 pub use publication::{PublicationWork, RelayMetadataIntent};
 mod payout_execution;
+mod project_claim;
 mod reward_funding;
 mod reward_outcomes;
 mod reward_results;

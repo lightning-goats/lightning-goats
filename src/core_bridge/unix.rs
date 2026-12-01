@@ -40,11 +40,11 @@ pub struct Server {
     payout_peer_uid: Option<u32>,
     payout_execution_enabled: bool,
     payout_account_id: Option<uuid::Uuid>,
-    collector: Option<crate::config::BreezCollectorConfig>,
+    collector: Option<crate::config::ProjectCollectorConfig>,
 }
 
 struct Resources {
-    collector: Option<crate::config::BreezCollectorConfig>,
+    collector: Option<crate::config::ProjectCollectorConfig>,
     reads: Arc<Semaphore>,
     verification: Arc<Semaphore>,
     reader: Option<Arc<crate::payout::outcome::Reader>>,
@@ -1419,7 +1419,7 @@ pub async fn run_optional_with_readers(
     ledger: LedgerStore,
     mode: RuntimeMode,
     reader: Option<crate::payout::outcome::Reader>,
-    collector: Option<crate::config::BreezCollectorConfig>,
+    collector: Option<crate::config::ProjectCollectorConfig>,
 ) {
     let reader = reader.map(Arc::new);
     let Some(config) = config else {

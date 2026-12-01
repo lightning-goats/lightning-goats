@@ -337,7 +337,7 @@ async fn main() -> Result<()> {
         let ledger = ledger.clone();
         async move {
             ledger
-                .run_breez_claim_recovery(invoice_backend.as_ref())
+                .run_project_claim_recovery(invoice_backend.as_ref())
                 .await
         }
     });
@@ -761,7 +761,7 @@ async fn contact_create(
     let backend = state.lnurl.invoice_backend();
     let result = state
         .ledger
-        .create_breez_contact_invoice(backend.as_ref(), &intent, &capability)
+        .create_project_contact_invoice(backend.as_ref(), &intent, &capability)
         .await;
     match result {
         Ok(status) => private_response(
@@ -911,7 +911,7 @@ mod tests {
             toml::from_str(include_str!("../deploy/config.canary.toml.example")).unwrap();
         let mut mint_config = config.lnurl.clone();
         mint_config.invoice_expiry_seconds = 900;
-        mint_config.collector = Some(lightning_goats::config::BreezCollectorConfig {
+        mint_config.collector = Some(lightning_goats::config::ProjectCollectorConfig {
             socket: "/run/lightning-goats-project-invoices.sock".into(),
             peer_uid: 0,
         });

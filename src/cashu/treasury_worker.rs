@@ -253,7 +253,7 @@ impl<W: Wallet> Worker<W> {
                     .is_some()),
                 Issuer::Mint(collector) => {
                     self.ledger
-                        .issue_breez_treasury_invoice(
+                        .issue_project_treasury_invoice(
                             collector.as_ref(),
                             &self.registration,
                             &self.policy,

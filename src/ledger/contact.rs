@@ -216,7 +216,7 @@ impl LedgerStore {
         Ok(true)
     }
 
-    pub async fn create_breez_contact_invoice(
+    pub async fn create_project_contact_invoice(
         &self,
         collector: &dyn crate::payment_backend::InvoiceBackend,
         intent: &Intent,
@@ -280,14 +280,14 @@ impl LedgerStore {
             let hash = bolt11.payment_hash().to_string();
             let signed = crate::bolt11::verify(&invoice, FEE_MSAT, &hash, description_hash)?;
             crate::bolt11::verify_issuance_expiry(&signed, 900)?;
-            self.bind_breez_invoice(id, &invoice, &hash).await
+            self.bind_project_invoice(id, &invoice, &hash).await
         }
         .await;
         self.finish_invoice_admission(reservation).await?;
         result
     }
 
-    pub(crate) async fn accept_breez_contact_claim(
+    pub(crate) async fn accept_project_contact_claim(
         &self,
         id: &str,
         hash: &str,
@@ -305,7 +305,7 @@ impl LedgerStore {
         if !valid {
             bail!("private claim differs from bound contact invoice");
         }
-        super::breez::retain_claim(&mut tx, id, digest).await?;
+        super::project_claim::retain_claim(&mut tx, id, digest).await?;
         sqlx::query("INSERT INTO private_contact_fees(contact_id,receive_id,invoice_payment_hash,amount_msat)
                      VALUES(?,?,?,?) ON CONFLICT(contact_id) DO NOTHING")
             .bind(id).bind(id).bind(hash).bind(i64::try_from(FEE_MSAT)?).execute(&mut *tx).await?;

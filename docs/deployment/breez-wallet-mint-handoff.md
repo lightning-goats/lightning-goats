@@ -11,6 +11,14 @@ This handoff covers stages 1 and 2 of the [wallet and mint plan](../planning/bre
 
 The [standalone package](../../deploy/breez-reserve) builds against both upstream lockfiles. The Spark patch uses the SDK-owned wallet for the lower-level invoice and receive lookup calls. The Nutshell patch uses the ordinary quote, paid-status, NUT-20, signing, and proof accounting code. Issuance commits signatures, the quote state and the liability in one transaction. The Cashu seed and reserve seed are independent. Mainnet and Regtest use distinct state and socket paths.
 
+The mint owns quote, proof and settlement accounting. Its reserve adapter
+delegates Lightning invoice and payment operations through a backend interface
+with Breez Spark selected by default. The reserve service accepts
+`LG_RESERVE_BACKEND=breez-spark` and refuses unknown selections at startup.
+A replacement must preserve the pinned wallet identity and recover the same
+operation identifiers and payment hashes in retained journals before it can
+serve an existing issuer.
+
 ## Home installation and key entry
 
 Build from a reviewed commit on the home host with the Rust toolchain selected by the pinned SDK, `protoc`, Poetry, and a relocatable Python 3.11 distribution. For example, use the Python executable from a managed `uv python install 3.11` installation.
@@ -116,7 +124,7 @@ A second timing window occurs during redemption. Nutshell deducts locked proofs 
 
 ### Private origin activation · 2026-11-21
 
-The operator authorized port 8793. HOME enabled the dedicated `lightning-goats-private-origin.service` with `private-origin.nginx.conf` from `deploy/breez-reserve/`. Nginx listens on `10.8.0.6:8793`, requires a client certificate signed by the private client CA, and permits the VPS source `10.8.0.1`. UFW permits that source on TCP 8793 via `wg0`. HOME verified rejection without a client certificate and observed a ready mainnet receive socket. Verify `GET /wallet/health` from the VPS with the project-receive certificate and its matching private key.
+The operator authorized port 8793. HOME enabled the dedicated `lightning-goats-private-origin.service` with `private-origin.nginx.conf` from `deploy/breez-reserve/`. Nginx listens on `10.8.0.6:8793`, requires a client certificate signed by the private client CA, and permits the VPS source `10.8.0.1`. UFW permits that source on TCP 8793 via `wg0`. HOME verified rejection without a client certificate and observed a ready mainnet receive socket. This activation predates the retirement of the direct `/wallet/*` proxy routes. Check reserve readiness on the HOME receive socket. The private mTLS origin now serves project quotes through the mint.
 
 ### Public transaction amounts
 

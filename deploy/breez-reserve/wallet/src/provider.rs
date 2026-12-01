@@ -1,17 +1,132 @@
 use anyhow::{Context, Result, ensure};
 use breez_sdk_spark::{
-    BreezSdk, GetPaymentRequest, Network, Payment, PaymentDetails, PaymentRequest, PaymentStatus,
-    PaymentType, PrepareSendPaymentRequest, PrepareSendPaymentResponse, SdkBuilder, Seed,
-    SendPaymentMethod, SendPaymentOptions, SendPaymentRequest, default_config,
+    BreezSdk, GetInfoRequest, GetPaymentRequest, Network, Payment, PaymentDetails, PaymentRequest,
+    PaymentStatus, PaymentType, PrepareSendPaymentRequest, PrepareSendPaymentResponse, SdkBuilder,
+    Seed, SendPaymentMethod, SendPaymentOptions, SendPaymentRequest, default_config,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-use crate::{Create, Description, Invoice, Pay};
+use crate::{
+    Create, Description, Invoice, Pay,
+    backend::{BackendFuture, LightningBackend, PreparedPayment, WalletInfo},
+};
 
-pub async fn connect(
+struct BreezBackend(BreezSdk);
+
+struct PreparedBreezPayment<'a> {
+    sdk: &'a BreezSdk,
+    prepared: PrepareSendPaymentResponse,
+    fee_sats: u64,
+}
+
+impl PreparedPayment for PreparedBreezPayment<'_> {
+    fn fee_sats(&self) -> u64 {
+        self.fee_sats
+    }
+
+    fn submit<'a>(
+        self: Box<Self>,
+        request: &'a Pay,
+        hash: &'a str,
+        amount: u64,
+    ) -> BackendFuture<'a, Option<Value>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match pay(self.sdk, self.prepared, request.operation_id).await {
+                Ok(payment) => send_status(request, &payment, hash, amount).map(Some),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+}
+
+impl LightningBackend for BreezBackend {
+    fn info(&self) -> BackendFuture<'_, WalletInfo> {
+        Box::pin(async move {
+            let info = self
+                .0
+                .get_info(GetInfoRequest {
+                    ensure_synced: Some(false),
+                })
+                .await?;
+            Ok(WalletInfo {
+                identity: info.identity_pubkey,
+                balance_sats: info.balance_sats,
+                last_synced_at: info.last_synced_at,
+                sync_failed: info.last_sync_error.is_some(),
+            })
+        })
+    }
+
+    fn create<'a>(&'a self, request: &'a Create) -> BackendFuture<'a, (String, String)> {
+        Box::pin(create(&self.0, request))
+    }
+
+    fn receive_status<'a>(&'a self, invoice: &'a Invoice) -> BackendFuture<'a, Option<Value>> {
+        Box::pin(receive_status(&self.0, invoice))
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        invoice: &'a str,
+        amount: u64,
+    ) -> BackendFuture<'a, Box<dyn PreparedPayment + 'a>> {
+        Box::pin(async move {
+            let (prepared, fee_sats) = prepare(&self.0, invoice, amount).await?;
+            Ok(Box::new(PreparedBreezPayment {
+                sdk: &self.0,
+                prepared,
+                fee_sats,
+            }) as Box<dyn PreparedPayment + 'a>)
+        })
+    }
+
+    fn outgoing<'a>(
+        &'a self,
+        request: &'a Pay,
+        hash: &'a str,
+        amount: u64,
+    ) -> BackendFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            outgoing(&self.0, request.operation_id)
+                .await
+                .map(|payment| send_status(request, &payment, hash, amount))
+                .transpose()
+        })
+    }
+
+    fn disconnect(&self) -> BackendFuture<'_, ()> {
+        Box::pin(async move { Ok(self.0.disconnect().await?) })
+    }
+}
+
+pub(crate) async fn load(
+    selected: &str,
+    state: &Path,
+    credentials: &Path,
+    network: &str,
+    seed: String,
+) -> Result<Box<dyn LightningBackend>> {
+    ensure!(
+        selected == "breez-spark",
+        "unsupported Lightning reserve backend"
+    );
+    let api_key = if network == "mainnet" {
+        Some(crate::credential(credentials, "breez-api-key")?)
+    } else {
+        None
+    };
+    Ok(Box::new(BreezBackend(
+        connect(state, network, seed, api_key).await?,
+    )))
+}
+
+async fn connect(
     state: &Path,
     network: &str,
     mnemonic: String,
@@ -42,7 +157,7 @@ pub async fn connect(
         .await?)
 }
 
-pub async fn create(sdk: &BreezSdk, request: &Create) -> Result<(String, String)> {
+async fn create(sdk: &BreezSdk, request: &Create) -> Result<(String, String)> {
     let (memo, digest) = match &request.description {
         Description::MintQuote { memo } => (memo.clone(), None),
         Description::ProjectQuote {
@@ -61,7 +176,7 @@ pub async fn create(sdk: &BreezSdk, request: &Create) -> Result<(String, String)
         .await?)
 }
 
-pub async fn receive_status(sdk: &BreezSdk, invoice: &Invoice) -> Result<Option<Value>> {
+async fn receive_status(sdk: &BreezSdk, invoice: &Invoice) -> Result<Option<Value>> {
     let Some(payment) = sdk
         .goats_receive_transfer(&invoice.lookup_reference)
         .await?
@@ -83,7 +198,7 @@ pub async fn receive_status(sdk: &BreezSdk, invoice: &Invoice) -> Result<Option<
     ))
 }
 
-pub async fn prepare(
+async fn prepare(
     sdk: &BreezSdk,
     invoice: &str,
     amount: u64,
@@ -120,7 +235,7 @@ pub async fn prepare(
     Ok((prepared, lightning_fee_sats))
 }
 
-pub async fn pay(
+async fn pay(
     sdk: &BreezSdk,
     prepared: PrepareSendPaymentResponse,
     operation: Uuid,
@@ -138,7 +253,7 @@ pub async fn pay(
         .payment)
 }
 
-pub async fn outgoing(sdk: &BreezSdk, operation: Uuid) -> Option<Payment> {
+async fn outgoing(sdk: &BreezSdk, operation: Uuid) -> Option<Payment> {
     sdk.get_payment(GetPaymentRequest {
         payment_id: operation.to_string(),
     })
@@ -147,7 +262,7 @@ pub async fn outgoing(sdk: &BreezSdk, operation: Uuid) -> Option<Payment> {
     .map(|response| response.payment)
 }
 
-pub fn send_status(request: &Pay, payment: &Payment, hash: &str, amount: u64) -> Result<Value> {
+fn send_status(request: &Pay, payment: &Payment, hash: &str, amount: u64) -> Result<Value> {
     ensure!(
         payment.id == request.operation_id.to_string() && payment.payment_type == PaymentType::Send,
         "outgoing transfer identity"

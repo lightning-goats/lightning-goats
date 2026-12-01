@@ -64,9 +64,13 @@ if mode.startswith("protocol_"):
         event["created_at"] = os.environ.get("NOSTR_CLIENT_KEY", "")
     print(json.dumps(event))
     sys.exit(0)
+if mode == "note_first_bunker_fails":
+    bunker_relays = parse_qs(urlparse(os.environ["NOSTR_SECRET_KEY"]).query).get("relay", [])
+    if bunker_relays != ["wss://healthy.bunker.invalid/"]:
+        sys.exit(7)
 # Simulate a signer echoing the exact requested message; not a real signature.
 event = dict(payload)
-event.update(pubkey="ab" * 32, created_at=1700000000, sig="02" * 64)
+event.update(pubkey="ab" * 32, created_at=payload.get("created_at", 1700000000), sig="02" * 64)
 if mode == "mutated_content":
     event["content"] = "wrong message"
 if mode == "mutated_tags":

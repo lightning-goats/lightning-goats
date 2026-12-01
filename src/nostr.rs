@@ -51,7 +51,6 @@ pub(crate) fn validate_client_credential(owner: &str, client: &str, key: &str) -
 pub struct NakClient {
     nak_path: PathBuf,
     nak_config_path: PathBuf,
-    bunker_uri: String,
     protocol_bunkers: Arc<Vec<String>>,
     preferred_bunker: Arc<AtomicUsize>,
     project_pubkey: String,
@@ -129,6 +128,7 @@ impl NakClient {
         let start = tokio::time::Instant::now();
         let count = self.protocol_bunkers.len();
         let first = self.preferred_bunker.load(Ordering::Relaxed) % count;
+        let mut last_error = None;
         for offset in 0..count {
             let remaining = total.saturating_sub(start.elapsed() + NAK_CLEANUP_TIMEOUT);
             if remaining.is_zero() {
@@ -150,13 +150,17 @@ impl NakClient {
                 .await
             {
                 Ok(output) => return Ok((output, index)),
-                Err(_) if offset == 0 => self
-                    .preferred_bunker
-                    .store((first + 1) % count, Ordering::Relaxed),
-                Err(_) => {}
+                Err(error) => {
+                    if offset == 0 {
+                        self.preferred_bunker
+                            .store((first + 1) % count, Ordering::Relaxed);
+                    }
+                    last_error = Some(error);
+                }
             }
         }
-        bail!("remote protocol signing unavailable on configured relays")
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("signer deadline expired")))
+            .context("remote protocol signing unavailable on configured relays")
     }
 
     /// Best-effort NIP-65 attachment on member-note destinations. It reuses a
@@ -220,7 +224,6 @@ impl NakClient {
         if config.bunker_relays().is_empty() {
             bail!("NIP-46 transport requires at least one relay");
         }
-        let bunker_uri = build_bunker_uri(&config.bunker_pubkey, config.bunker_relays())?;
         let protocol_bunkers = config
             .bunker_relays()
             .iter()
@@ -229,7 +232,6 @@ impl NakClient {
         Ok(Self {
             nak_path: config.nak_path.clone(),
             nak_config_path: config.nak_config_path.clone(),
-            bunker_uri,
             protocol_bunkers: Arc::new(protocol_bunkers),
             preferred_bunker: Arc::new(AtomicUsize::new(0)),
             project_pubkey: config.bunker_pubkey.to_ascii_lowercase(),
@@ -255,19 +257,17 @@ impl NakClient {
                 )
             })?;
 
+        let created_at = crate::cyberherd::calendar::now()? as u64;
         let partial = serde_json::to_string(&serde_json::json!({
             "kind": 1,
+            "created_at": created_at,
             "content": content,
             "tags": &tags,
         }))
         .context("failed serializing partial Nostr event")?;
 
-        let output = self
-            .run_nak(
-                [OsStr::new("event")],
-                &partial,
-                Some((&self.bunker_uri, self.client_key.as_str())),
-            )
+        let (output, relay) = self
+            .run_protocol_signer(&partial, NAK_TIMEOUT, Duration::from_secs(15))
             .await
             .context("nak failed signing Nostr event through NIP-46")?;
         // Do not attach a deserializer error: malformed field values can contain
@@ -278,7 +278,11 @@ impl NakClient {
         if event.content != content || event.tags != tags {
             bail!("signed Nostr event does not match requested content or tags");
         }
+        if event.created_at != created_at {
+            bail!("signed Nostr event does not match the requested timestamp");
+        }
         self.verify_event(&event).await?;
+        self.preferred_bunker.store(relay, Ordering::Relaxed);
         Ok(event)
     }
 

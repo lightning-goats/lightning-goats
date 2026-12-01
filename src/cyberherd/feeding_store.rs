@@ -14,15 +14,35 @@ use sqlx::{Row as _, Sqlite, Transaction};
 use std::collections::BTreeMap;
 
 impl Store {
-    /// Called only with a fresh successful authenticated target projection.
-    /// A discovery outage retains the barrier rather than guessing a destination.
+    /// Chat is addressed only from a fresh authenticated target projection.
     pub(crate) async fn queue_next_feeding_announcement(
         &self,
         owner: &str,
         targets: &Targets,
         now: i64,
     ) -> Result<bool> {
-        if targets.owner() != owner || now < 0 {
+        self.queue_feeding_notice(owner, Some(targets), now).await
+    }
+
+    /// A standalone note has no stream address to authenticate.
+    pub(crate) async fn queue_next_standalone_feeding_announcement(
+        &self,
+        owner: &str,
+        now: i64,
+    ) -> Result<bool> {
+        if self.stream_chat {
+            bail!("standalone feeding announcements require stream chat to be disabled");
+        }
+        self.queue_feeding_notice(owner, None, now).await
+    }
+
+    async fn queue_feeding_notice(
+        &self,
+        owner: &str,
+        targets: Option<&Targets>,
+        now: i64,
+    ) -> Result<bool> {
+        if targets.is_some_and(|targets| targets.owner() != owner) || now < 0 {
             bail!("feeding target scope/time mismatch");
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -119,7 +139,8 @@ impl Store {
         };
         let context = Context {
             note: None,
-            stream: targets.current().into_iter().find(|t| t.kind == 30311),
+            stream: targets
+                .and_then(|targets| targets.current().into_iter().find(|t| t.kind == 30311)),
         };
         context.validate(owner)?;
         let message = Rendered {

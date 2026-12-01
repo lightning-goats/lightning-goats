@@ -1,7 +1,7 @@
 //! Durable publication plans/attempts/ACKs use the existing append-only event
 //! contract. They carry no payment, feeder, membership or signing authority.
 use super::{LedgerStore, OutboxEntry, append_event_in_transaction};
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -10,6 +10,8 @@ use uuid::Uuid;
 struct Plan {
     event_id: String,
     relays: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discover_until: Option<i64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Attempt {
@@ -19,6 +21,12 @@ struct Attempt {
     attempt: u64,
     next_attempt: i64,
 }
+#[derive(Clone, Copy)]
+pub(crate) enum PublicationLane {
+    FirstDirect,
+    Supplemental,
+}
+
 #[derive(Debug, Clone)]
 pub struct PublicationWork {
     pub event_id: String,
@@ -36,11 +44,13 @@ pub(super) struct Progress {
     plans: std::collections::BTreeMap<String, Vec<String>>,
     retired: std::collections::BTreeSet<String>,
     routes: std::collections::BTreeMap<(String, String), Route>,
+    discovery: std::collections::BTreeMap<String, i64>,
+    directly_acked: std::collections::BTreeSet<String>,
 }
 #[derive(Debug, Default)]
 struct Route {
     order: i64,
-    metadata: bool,
+    supplemental: bool,
     attempt: Option<Attempt>,
 }
 impl Progress {
@@ -70,9 +80,19 @@ impl Progress {
                             .ok_or_else(|| anyhow::anyhow!("invalid publication retirement"))?;
                         self.routes.retain(|(id, _), _| id != event_id);
                         self.retired.insert(event_id.into());
+                        self.discovery.remove(event_id);
+                        self.directly_acked.remove(event_id);
                     }
                     "nostr_publication_plan" | "nostr_publication_plan_extension" => {
                         let plan: Plan = serde_json::from_str(&raw)?;
+                        let extension = kind == "nostr_publication_plan_extension";
+                        if extension {
+                            self.discovery.remove(&plan.event_id);
+                        } else if let Some(until) = plan.discover_until
+                            && !self.retired.contains(&plan.event_id)
+                        {
+                            self.discovery.insert(plan.event_id.clone(), until);
+                        }
                         let saved = self.plans.entry(plan.event_id.clone()).or_default();
                         for relay in plan.relays {
                             if self.retired.contains(&plan.event_id) {
@@ -85,7 +105,7 @@ impl Progress {
                                 .entry((plan.event_id.clone(), relay))
                                 .or_insert(Route {
                                     order: seq,
-                                    metadata: kind == "nostr_publication_plan_extension",
+                                    supplemental: extension,
                                     ..Default::default()
                                 });
                         }
@@ -111,6 +131,9 @@ impl Progress {
                             .as_str()
                             .ok_or_else(|| anyhow::anyhow!("invalid publication ACK"))?;
                         if !self.retired.contains(event) {
+                            if !crate::relay_routing::is_broadcaster(relay) {
+                                self.directly_acked.insert(event.into());
+                            }
                             self.routes
                                 .remove(&(event.into(), relay.into()))
                                 .ok_or_else(|| anyhow::anyhow!("publication ACK has no plan"))?;
@@ -144,10 +167,55 @@ impl LedgerStore {
         }
         Ok(None)
     }
+    pub(crate) async fn hold_invalid_publication(&self, event_id: &str) -> Result<()> {
+        let mut progress = self.publication.lock().await;
+        progress.refresh(&self.pool).await?;
+        if progress.retired.contains(event_id) || progress.plans.contains_key(event_id) {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("UPDATE message_outbox SET status='failed',attempts=attempts+1,last_error='invalid signed public event' WHERE event_id=? AND status IN ('pending','failed')")
+            .bind(event_id)
+            .execute(&mut *tx)
+            .await?;
+        append_event_in_transaction(
+            &mut tx,
+            "nostr_publication_retired",
+            &serde_json::json!({"event_id":event_id,"reason":"invalid_signed_public_event"}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn plan_publication(&self, event_id: &str, relays: &[String]) -> Result<()> {
+        self.record_publication_plan(event_id, relays, None).await
+    }
+
+    pub(crate) async fn plan_publication_for_discovery(
+        &self,
+        event_id: &str,
+        relays: &[String],
+        now: i64,
+    ) -> Result<()> {
+        self.record_publication_plan(
+            event_id,
+            relays,
+            Some(now.saturating_add(crate::relay_routing::NOTE_FANOUT_SECONDS)),
+        )
+        .await
+    }
+
+    async fn record_publication_plan(
+        &self,
+        event_id: &str,
+        relays: &[String],
+        discover_until: Option<i64>,
+    ) -> Result<()> {
         let plan = Plan {
             event_id: event_id.into(),
             relays: crate::relay_routing::public_relays(relays)?,
+            discover_until,
         };
         let mut progress = self.publication.lock().await;
         progress.refresh(&self.pool).await?;
@@ -167,7 +235,71 @@ impl LedgerStore {
         tx.commit().await?;
         Ok(())
     }
+    pub(crate) async fn pending_publication_discovery(
+        &self,
+        now: i64,
+    ) -> Result<Option<(String, String)>> {
+        let mut progress = self.publication.lock().await;
+        progress.refresh(&self.pool).await?;
+        progress.discovery.retain(|_, until| *until > now);
+        while let Some((event_id, _)) = progress.discovery.iter().min_by_key(|(_, until)| *until) {
+            let event_id = event_id.clone();
+            let raw = sqlx::query_scalar("SELECT signed_event_json FROM message_outbox o WHERE event_id=? AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)")
+                .bind(&event_id)
+                .fetch_optional(&self.pool)
+                .await?;
+            if let Some(raw) = raw {
+                return Ok(Some((event_id, raw)));
+            }
+            progress.discovery.remove(&event_id);
+        }
+        Ok(None)
+    }
+
+    pub(crate) async fn finish_publication_discovery(
+        &self,
+        event_id: &str,
+        relays: &[String],
+    ) -> Result<()> {
+        let mut progress = self.publication.lock().await;
+        progress.refresh(&self.pool).await?;
+        if !progress.discovery.contains_key(event_id) {
+            return Ok(());
+        }
+        let previous = progress
+            .plans
+            .get(event_id)
+            .context("discovery has no base plan")?;
+        let mut relays = if relays.is_empty() {
+            Vec::new()
+        } else {
+            crate::relay_routing::public_relays(relays)?
+        };
+        relays.retain(|relay| !previous.contains(relay));
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        append_event_in_transaction(
+            &mut tx,
+            "nostr_publication_plan_extension",
+            &Plan {
+                event_id: event_id.into(),
+                relays,
+                discover_until: None,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn reserve_publication(&self, now: i64) -> Result<Option<PublicationWork>> {
+        self.reserve_publication_for(now, None).await
+    }
+
+    pub(crate) async fn reserve_publication_for(
+        &self,
+        now: i64,
+        lane: Option<PublicationLane>,
+    ) -> Result<Option<PublicationWork>> {
         if now < 0 {
             bail!("invalid publication clock");
         }
@@ -176,18 +308,28 @@ impl LedgerStore {
         let mut candidates: Vec<_> = progress
             .routes
             .iter()
-            .filter(|(_, r)| r.attempt.as_ref().is_none_or(|a| a.next_attempt <= now))
+            .filter(|(_, route)| route.attempt.as_ref().is_none_or(|a| a.next_attempt <= now))
+            .filter_map(|(key @ (event_id, relay), route)| {
+                let supplemental = route.supplemental
+                    || progress.directly_acked.contains(event_id)
+                    || crate::relay_routing::is_broadcaster(relay);
+                match lane {
+                    Some(PublicationLane::FirstDirect) if supplemental => None,
+                    Some(PublicationLane::Supplemental) if !supplemental => None,
+                    _ => Some((key, route, supplemental)),
+                }
+            })
             .collect();
-        candidates.sort_by_key(|(_, r)| {
+        candidates.sort_by_key(|(_, route, supplemental)| {
             (
-                r.metadata,
-                r.attempt.as_ref().map_or(0, |a| a.next_attempt),
-                r.order,
+                *supplemental,
+                route.attempt.as_ref().map_or(0, |a| a.next_attempt),
+                route.order,
             )
         });
         let mut expired = Vec::new();
         let mut work = None;
-        for (key @ (event_id, relay), route) in candidates {
+        for (key @ (event_id, relay), route, _) in candidates {
             // Point lookup, including suppression, before any publication lease.
             let outbox: Option<(String, bool)> = sqlx::query_as("SELECT o.signed_event_json, COALESCE(o.published_at<=? AND CASE WHEN json_valid(o.signed_event_json) THEN json_extract(o.signed_event_json,'$.kind')=1 ELSE 0 END,0) FROM message_outbox o WHERE o.event_id=? AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)")
                 .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))
@@ -282,6 +424,50 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn discovery_survives_first_ack_and_reopen_without_replacing_the_base_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("core.db").display());
+        let db = LedgerStore::connect(&url).await.unwrap();
+        let seq = db.append_event("test", &()).await.unwrap();
+        let signed = r#"{"kind":1}"#;
+        db.enqueue_signed_message(seq, "note", signed)
+            .await
+            .unwrap();
+        let direct = "wss://direct.example/".to_owned();
+        let recipient = "wss://recipient.example/".to_owned();
+        db.plan_publication_for_discovery("note", std::slice::from_ref(&direct), 100)
+            .await
+            .unwrap();
+        let first = db.reserve_publication(100).await.unwrap().unwrap();
+        assert_eq!(first.relay, direct);
+        db.finish_publication(&first, true, 100).await.unwrap();
+        drop(db);
+
+        let db = LedgerStore::connect(&url).await.unwrap();
+        assert!(db.next_outbox_entry().await.unwrap().is_none());
+        assert_eq!(
+            db.pending_publication_discovery(101).await.unwrap(),
+            Some(("note".into(), signed.into()))
+        );
+        db.finish_publication_discovery("note", &[direct, recipient.clone()])
+            .await
+            .unwrap();
+        assert!(
+            db.pending_publication_discovery(101)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let supplemental = db.reserve_publication(101).await.unwrap().unwrap();
+        assert_eq!(supplemental.relay, recipient);
+        assert_eq!(supplemental.signed_json, signed);
+        db.finish_publication(&supplemental, true, 101)
+            .await
+            .unwrap();
+        assert!(db.reserve_publication(101).await.unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn acknowledged_note_fanout_expires_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -567,6 +753,7 @@ impl LedgerStore {
                 &Plan {
                     event_id: e.id.clone(),
                     relays: new,
+                    discover_until: None,
                 },
             )
             .await?;

@@ -265,11 +265,34 @@ impl Runtime {
         if self.availability().await != FeederAvailability::Ready {
             self.store.defer_pending_payments(owner).await?;
         }
+        let day = DayWindow::at(&self.config.timezone, now)?;
+        if self
+            .config
+            .messaging
+            .as_ref()
+            .is_some_and(|messaging| messaging.enabled && !messaging.stream_chat)
+        {
+            let applied_at = calendar::now()?;
+            if !day.contains(applied_at) {
+                return Ok(Step::Waiting);
+            }
+            let feeding = worker::freeze_feeding_head(&self.store, owner).await?;
+            if self
+                .store
+                .queue_next_standalone_feeding_announcement(owner, applied_at)
+                .await
+                .is_err()
+            {
+                tracing::warn!("standalone feeding announcement held; confirmed barrier retained");
+            }
+            if let Some(feeding) = feeding {
+                return Ok(feeding);
+            }
+        }
         if worker::screen_social_head(&self.store, owner, now).await? {
             return Ok(Step::Ignored);
         }
         let policy = self.config.policy();
-        let day = DayWindow::at(&self.config.timezone, now)?;
         let (ids, pubkey) = self.head_references(now).await?;
         let refreshed = self
             .discovery
@@ -365,7 +388,11 @@ impl Runtime {
             },
         )
         .await?;
-        if self.config.messaging.as_ref().is_some_and(|m| m.enabled)
+        if self
+            .config
+            .messaging
+            .as_ref()
+            .is_some_and(|m| m.enabled && m.stream_chat)
             && refreshed.available
             && self
                 .store

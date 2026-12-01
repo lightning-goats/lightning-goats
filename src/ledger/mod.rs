@@ -37,6 +37,7 @@ mod feeding_presentation;
 mod operator_credit;
 mod outbox;
 mod publication;
+pub(crate) use publication::PublicationLane;
 pub use publication::{PublicationWork, RelayMetadataIntent};
 mod payout_execution;
 mod project_claim;

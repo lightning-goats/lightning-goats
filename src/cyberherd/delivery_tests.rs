@@ -891,6 +891,69 @@ async fn generate_food(f: &Fixture, targets: &Targets) {
 }
 
 #[tokio::test]
+async fn confirmed_feeding_head_produces_one_standalone_note_without_target_discovery() {
+    let f = Fixture::new().await;
+    let store = f.store.clone().with_stream_chat(false);
+    f.core
+        .configure_feeding_notices(Some(&f.owner))
+        .await
+        .unwrap();
+    feed_credit(&f, "standalone-feed", 1000).await;
+    let id = confirm_food(&f).await;
+    let (client, task) = f.bridge(RuntimeMode::Active).await;
+    crate::cyberherd::worker::poll_core(&store, &f.owner, &client)
+        .await
+        .unwrap();
+    assert!(matches!(
+        crate::cyberherd::worker::freeze_feeding_head(&store, &f.owner)
+            .await
+            .unwrap(),
+        Some(crate::cyberherd::worker::Step::Feeding(barrier))
+            if barrier.feeding.request_id == id
+    ));
+    assert!(
+        crate::cyberherd::worker::freeze_feeding_head(&store, &f.owner)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let now = calendar::now().unwrap();
+    assert!(
+        store
+            .queue_next_standalone_feeding_announcement(&f.owner, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .queue_next_standalone_feeding_announcement(&f.owner, now)
+            .await
+            .unwrap()
+    );
+    let relays = ["wss://isolated.example/".into()];
+    while store
+        .queue_next_delivery(&f.owner, &relays, now)
+        .await
+        .unwrap()
+    {}
+    let note = store
+        .reserve_delivery(&f.owner, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(note.destination, "broadcast:note");
+    assert_eq!(note.unsigned.kind, 1);
+    assert!(
+        store
+            .reserve_delivery(&f.owner, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn confirmed_feeding_uses_frozen_roster_trigger_amount_and_one_standalone_note_stream_pair() {
     let f = Fixture::new().await;
     f.apply("join-before-food", 34).await;
@@ -2035,8 +2098,15 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
         .unwrap()
     {}
 
+    assert!(
+        store
+            .reserve_delivery_for(&f.owner, now, DeliveryLane::Fanout)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let old = store
-        .reserve_delivery(&f.owner, now)
+        .reserve_delivery_for(&f.owner, now, DeliveryLane::First)
         .await
         .unwrap()
         .unwrap();
@@ -2044,8 +2114,15 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
     let raw = store.save_delivery_signature(&old, &signed).await.unwrap();
     let ack = RelayAck::synthetic(&signed, &old.relay);
     store.finish_delivery(&old, Some(&ack), now).await.unwrap();
+    assert!(
+        store
+            .reserve_delivery_for(&f.owner, now + 1, DeliveryLane::First)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let fanout = store
-        .reserve_delivery(&f.owner, now + 1)
+        .reserve_delivery_for(&f.owner, now + 1, DeliveryLane::Fanout)
         .await
         .unwrap()
         .unwrap();
@@ -2075,14 +2152,14 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
     store.finish_delivery(&new, None, now + 7).await.unwrap();
 
     let retry = store
-        .reserve_delivery(&f.owner, now + 301)
+        .reserve_delivery_for(&f.owner, now + 301, DeliveryLane::First)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(retry.identity, new.identity);
     assert_eq!(retry.unsigned, new.unsigned);
     let fanout_retry = store
-        .reserve_delivery(&f.owner, now + 301)
+        .reserve_delivery_for(&f.owner, now + 301, DeliveryLane::Fanout)
         .await
         .unwrap()
         .unwrap();

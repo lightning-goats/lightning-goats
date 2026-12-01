@@ -22,7 +22,11 @@ impl Store {
         if saved != serde_json::to_string(&policy.scope)? {
             bail!("payout recovery scope changed");
         }
-        Ok(Self { pool, policy })
+        Ok(Self {
+            pool,
+            journal_provider: policy.scope.provider.clone(),
+            policy,
+        })
     }
     /// Recovery-only read/ack: no sender credential, signing or provider execute.
     #[cfg(unix)]

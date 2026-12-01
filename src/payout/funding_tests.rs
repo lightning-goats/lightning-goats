@@ -1233,6 +1233,40 @@ async fn mixed_funding_keeps_the_consumed_claim_for_custody_verification() {
     qualified.retained_allocations[0] = allocation.clone();
     let grant = store.admit_cashu(&f.plan, &qualified, now).await.unwrap();
     drop(store);
+    let pin = hex::encode(Sha256::digest(serde_json::to_vec(&policy.scope).unwrap()));
+    let mut neutral = policy.clone();
+    neutral.scope.provider = ProviderScope {
+        environment: "retained-cashu".into(),
+        account_id: neutral.scope.epoch,
+        credential_fingerprint: pin.clone(),
+    };
+    std::fs::set_permissions(f.root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(
+        f.root.path().join("payout.db"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let old_provider = std::mem::replace(&mut qualified.provider, neutral.scope.provider.clone());
+    let migrated = crate::payout::store::Store::connect_retained_binding(&url, neutral, &pin)
+        .await
+        .unwrap();
+    assert_eq!(
+        migrated
+            .admit_cashu(&f.plan, &qualified, now)
+            .await
+            .unwrap(),
+        grant
+    );
+    qualified.retained_allocations[0].anchor.evidence_digest = "cd".repeat(32);
+    assert!(
+        migrated
+            .admit_cashu(&f.plan, &qualified, now)
+            .await
+            .is_err()
+    );
+    qualified.retained_allocations[0] = allocation.clone();
+    qualified.provider = old_provider;
+    migrated.close_after_initialization().await;
     let reopened = crate::payout::store::Store::connect(&url, policy)
         .await
         .unwrap();

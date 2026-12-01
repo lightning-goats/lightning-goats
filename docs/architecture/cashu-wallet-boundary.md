@@ -7,6 +7,15 @@ The older collector configuration spelling remains readable. Retained invoice
 tables and receipt source labels keep their original names for journal replay
 and historical consumers.
 
+An existing payout journal can keep its original scope bytes while the active
+configuration selects a Cashu scope. Pin SHA-256 of the exact existing
+`payout_binding.scope_json` bytes in `retained_journal_binding_sha256`.
+In the active scope select `retained-cashu`, set `account_id` to the core
+epoch and use the same digest as `credential_fingerprint`. Startup checks the
+digest and the original owner, epoch and peer UID before reopening the current
+journal. Original payout observations and manifests continue to use the retained
+scope. The old configuration can still reopen the same journal.
+
 The payout daemon uses a wallet backend for fee probes, exact submission,
 replacement fencing, and payment status. Its installed backend uses the
 protected project collector socket. The core still authorizes each spend,

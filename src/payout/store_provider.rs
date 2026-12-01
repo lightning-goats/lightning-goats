@@ -37,7 +37,7 @@ impl Store {
             load_fee_doc(&mut tx, observation.0.request.id, &self.policy.scope.owner).await?;
         let saved_round = row.try_get::<i64, _>("round")?;
         if doc != observation.0.request
-            || doc.scope != self.policy.scope.provider
+            || doc.scope != self.journal_provider
             || bound_grant != grant
             || bound_member != member
             || probe_round.is_some_and(|r| i64::from(r) != saved_round)
@@ -73,7 +73,7 @@ impl Store {
         let (doc, grant, member, probe_round) =
             load_fee_doc(&mut tx, observation.0.request.id, &self.policy.scope.owner).await?;
         if doc != observation.0.request
-            || doc.scope != self.policy.scope.provider
+            || doc.scope != self.journal_provider
             || probe_round.is_some_and(|r| r != round)
         {
             bail!("fee observation differs from its committed provider request");
@@ -181,7 +181,7 @@ impl Store {
         if claim.core_uid() != self.policy.scope.core_uid
             || request.reservation.epoch != self.policy.scope.epoch
             || request.reservation.owner != self.policy.scope.owner
-            || quote.request.scope != self.policy.scope.provider
+            || quote.request.scope != self.journal_provider
         {
             bail!("execution record has wrong core/provider scope");
         }
@@ -257,7 +257,7 @@ impl Store {
         let doc = QuoteDocument {
             id: Uuid::new_v4(),
             invoice_id,
-            scope: self.policy.scope.provider.clone(),
+            scope: self.journal_provider.clone(),
             encoded: invoice.encoded().into(),
             payment_hash: invoice.payment_hash().into(),
             description_hash: invoice.description_hash().into(),
@@ -286,7 +286,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         write_lock(&mut tx).await?;
         let doc = load_doc(&mut tx, quote.intent_id(), true).await?;
-        if doc != quote.0.request || doc.scope != self.policy.scope.provider {
+        if doc != quote.0.request || doc.scope != self.journal_provider {
             bail!("provider quote belongs to another committed request");
         }
         let json = serde_json::to_string(&quote.0)?;
@@ -333,7 +333,7 @@ impl Store {
         write_lock(&mut tx).await?;
         let doc = load_doc(&mut tx, duplicate.request.id, true).await?;
         if doc != duplicate.request
-            || doc.scope != self.policy.scope.provider
+            || doc.scope != self.journal_provider
             || duplicate.quote_id.is_nil()
         {
             bail!("duplicate quote scope differs");
@@ -441,7 +441,7 @@ impl Store {
             || page.funding != funding
             || reservation.epoch != self.policy.scope.epoch
             || reservation.owner != self.policy.scope.owner
-            || quote.request.scope != self.policy.scope.provider
+            || quote.request.scope != self.journal_provider
             || (self.policy.fee_mode.is_fixed()
                 && quote.request.fee_limit_sats > self.policy.max_fee_sats)
             || quote.request.amount_sats > self.policy.max_net_sats
@@ -524,7 +524,7 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         if binding.quote != quote
-            || quote.request.scope != self.policy.scope.provider
+            || quote.request.scope != self.journal_provider
             || executed != serde_json::to_string(&quote)?
             || binding.payment_id.is_nil()
         {
@@ -564,7 +564,7 @@ impl Store {
             .await?
             .context("original payment not bound")?;
         if saved != data.binding
-            || saved.quote.request.scope != self.policy.scope.provider
+            || saved.quote.request.scope != self.journal_provider
             || data.observed_at > now
             || data.observed_at < saved.quote.observed_at
             || data.fee_sats > saved.quote.fee_sats

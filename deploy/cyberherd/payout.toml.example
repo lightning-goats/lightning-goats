@@ -5,6 +5,8 @@ enabled = false
 # For fees deducted from member shares, use fee_mode = "deduct_from_share"
 # under [policy] and max_fee_sats = 0. Preserve existing journal identities.
 funding_source = "retained_cashu"
+# Existing journals only. Pin the SHA-256 of their original scope_json bytes.
+# retained_journal_binding_sha256 = "<64 lowercase hex digits>"
 cashu_payout_socket = "/run/lightning-goats-project-payouts.sock"
 # Set this destination to pay the operator share from confirmed Cashu feedings.
 # operator_address = "sat@lightning-goats.com"
@@ -37,7 +39,8 @@ owner = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [policy.scope.provider]
 environment = "retained-cashu"
-# For a new journal set account_id to the core epoch.
+# Set account_id to the core epoch.
 account_id = "00000000-0000-0000-0000-000000000000"
-# Pin the custody identity fingerprint of the selected project wallet.
+# For a retained journal use the binding digest above. For a new journal pin
+# the custody identity fingerprint of the selected project wallet.
 credential_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"

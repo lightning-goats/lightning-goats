@@ -548,7 +548,7 @@ SELECT j.* FROM jobs j LEFT JOIN payout_worker_attempts a ON a.work_key=j.work_k
         raw.map(|raw| -> Result<_> {
             let doc: QuoteDocument = serde_json::from_str(&raw)?;
             doc.validate()?;
-            if doc.scope != self.policy.scope.provider || doc.invoice_id != invoice {
+            if doc.scope != self.journal_provider || doc.invoice_id != invoice {
                 bail!("current quote scope changed");
             }
             Ok(QuoteIntent(doc))

@@ -172,11 +172,25 @@ impl Config {
             }
         });
         if let Some(nak) = nak {
+            // Advisory metadata has a separate bounded queue. It cannot hold
+            // the note publisher behind relay queries or consume its lease.
+            let (metadata, mut advertisements) = tokio::sync::mpsc::channel::<String>(32);
+            let metadata_client = nak.clone();
+            tasks.spawn(async move {
+                while let Some(relay) = advertisements.recv().await {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        metadata_client.advertise_on(&relay),
+                    )
+                    .await;
+                }
+            });
+            let transport = super::delivery_worker::NostrTransport { nak, metadata };
             if self.lifecycle {
                 let notices = super::notice_worker::Worker {
                     store: store.clone(),
                     core: core.clone(),
-                    transport: nak.clone(),
+                    transport: transport.clone(),
                     owner: owner.into(),
                 };
                 tasks.spawn(async move {
@@ -195,7 +209,7 @@ impl Config {
             let worker = super::delivery_worker::Worker {
                 store,
                 core: core.clone(),
-                transport: nak,
+                transport,
                 owner: owner.into(),
             };
             tasks.spawn(async move {

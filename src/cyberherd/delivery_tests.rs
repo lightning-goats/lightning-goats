@@ -36,7 +36,7 @@ struct Fake {
     fail_sign: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<crate::nostr::SignedNostrEvent>>>,
     lose: Arc<AtomicBool>,
-    failed_relay: Option<String>,
+    stalled_relay: Option<String>,
 }
 impl Transport for Fake {
     async fn sign(&self, u: &Unsigned) -> Result<VerifiedEvent> {
@@ -54,7 +54,10 @@ impl Transport for Fake {
     }
     async fn publish(&self, event: &VerifiedEvent, relay: &str) -> Result<RelayAck> {
         self.events.lock().unwrap().push(event.event().clone());
-        if self.failed_relay.as_deref() == Some(relay) || self.lose.swap(false, Ordering::SeqCst) {
+        if self.stalled_relay.as_deref() == Some(relay) {
+            return std::future::pending().await;
+        }
+        if self.lose.swap(false, Ordering::SeqCst) {
             bail!("synthetic lost relay acknowledgement");
         }
         Ok(RelayAck {
@@ -2120,7 +2123,7 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
 }
 
 #[tokio::test]
-async fn failed_first_relay_does_not_starve_note_or_chat_and_keeps_exact_signature() {
+async fn stalled_first_relay_does_not_delay_note_or_chat_and_keeps_exact_signature() {
     let f = Fixture::new().await;
     f.apply("join-fallback", 34).await;
     while f
@@ -2138,7 +2141,7 @@ async fn failed_first_relay_does_not_starve_note_or_chat_and_keeps_exact_signatu
     {}
     let (core, task) = f.bridge(RuntimeMode::Active).await;
     let fake = Fake {
-        failed_relay: Some("wss://nostr.chaima.info/".into()),
+        stalled_relay: Some("wss://nostr.chaima.info/".into()),
         ..Fake::default()
     };
     let worker = Worker {
@@ -2147,8 +2150,15 @@ async fn failed_first_relay_does_not_starve_note_or_chat_and_keeps_exact_signatu
         transport: fake.clone(),
         owner: f.owner.clone(),
     };
-    assert_eq!(tick(&f, &worker).await.unwrap(), Step::Published);
-    assert_eq!(tick(&f, &worker).await.unwrap(), Step::Published);
+    for _ in 0..2 {
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), tick(&f, &worker))
+                .await
+                .expect("a stalled relay must not hold a healthy relay")
+                .unwrap(),
+            Step::Published
+        );
+    }
     assert_eq!(fake.signs.load(Ordering::SeqCst), 2);
     let events = fake.events.lock().unwrap().clone();
     assert_eq!(events.len(), 4);

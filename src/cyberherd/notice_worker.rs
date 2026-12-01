@@ -1,7 +1,7 @@
 //! Exact ordered broadcast delivery, independent of member reply anchors.
 use super::{
     calendar,
-    delivery_worker::{RelayAck, Step, Transport},
+    delivery_worker::{RelayAck, Step, Transport, first_relay_ack, relay_batches},
     store::{Store, notice_state::Job},
 };
 use crate::{core_bridge::unix::Client, nostr_event::VerifiedEvent};
@@ -74,7 +74,7 @@ impl<T: Transport> Worker<T> {
         // A failing first relay must not starve other frozen destinations.
         // Keep one signature and a bounded attempt within the 300-second lease.
         tokio::time::timeout(std::time::Duration::from_secs(180), async {
-            for (index, relay) in job.remaining_relays.clone().into_iter().enumerate() {
+            for (index, relays) in relay_batches(&job.remaining_relays).enumerate() {
                 if index > 0 {
                     // Respect this role's one-token-per-second read admission.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -82,9 +82,8 @@ impl<T: Transport> Worker<T> {
                 if !self.permitted(job).await? {
                     return Ok(None);
                 }
-                job.relay = relay;
-                if let Ok(ack) = self.transport.publish(&event, &job.relay).await {
-                    ack.check(&event, &job.relay)?;
+                if let Some((relay, ack)) = first_relay_ack(&self.transport, &event, relays).await {
+                    job.relay = relay.clone();
                     return Ok(Some(ack));
                 }
             }

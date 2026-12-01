@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 const MAX_PEOPLE: usize = 8;
 const MAX_CACHE: usize = 256;
 const REFRESH_SECONDS: i64 = 900;
+pub(crate) const NOTE_FANOUT_SECONDS: i64 = 3600;
 
 /// Send It is write-only. It is never a source of relay lists or a DM inbox.
 pub fn is_broadcaster(raw: &str) -> bool {

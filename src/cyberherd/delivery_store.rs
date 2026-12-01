@@ -243,28 +243,38 @@ impl Store {
                 SELECT w.*,m.document_json,m.relays_json,m.created_at,m.source_seq,
                        d.branch,d.target_json,
                        (SELECT COUNT(*) FROM delivery_receipts r WHERE r.owner=w.owner
-                        AND r.identity=w.identity AND r.destination=w.destination) AS receipts
+                        AND r.identity=w.identity AND r.destination=w.destination) AS receipts,
+                       (SELECT MIN(r.acknowledged_at) FROM delivery_receipts r WHERE r.owner=w.owner
+                        AND r.identity=w.identity AND r.destination=w.destination
+                        AND r.relay NOT GLOB 'wss://sendit.nosflare.com/*'
+                        AND r.relay NOT GLOB 'wss://sendit.nosflare.com:*') AS first_direct_ack
                 FROM delivery_work w
                 JOIN delivery_messages m USING(owner,identity)
                 JOIN delivery_destinations d USING(owner,identity,destination)
                 WHERE w.owner=? AND (? OR d.destination NOT LIKE 'stream:%') AND w.lease_until<=?
              )
              SELECT * FROM candidates WHERE receipts<json_array_length(relays_json)
+             AND (destination LIKE 'stream:%' OR first_direct_ack IS NULL OR first_direct_ack>?)
              ORDER BY CASE
-                        WHEN receipts=0 AND destination='broadcast:note' THEN 0
-                        WHEN receipts=0 AND destination NOT LIKE 'stream:%' THEN 1
+                        WHEN first_direct_ack IS NULL AND destination='broadcast:note' THEN 0
+                        WHEN first_direct_ack IS NULL AND destination NOT LIKE 'stream:%' THEN 1
                         ELSE 2
                       END,attempted_at,source_seq,destination LIMIT 32",
         )
         .bind(owner)
         .bind(self.stream_chat)
         .bind(now)
+        .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))
         .fetch_all(&mut *tx)
         .await?;
         for row in rows {
             let identity: String = row.try_get("identity")?;
             let destination: String = row.try_get("destination")?;
-            let had_receipt = row.try_get::<i64, _>("receipts")? > 0;
+            let had_receipt = if destination.starts_with("stream:") {
+                row.try_get::<i64, _>("receipts")? > 0
+            } else {
+                row.try_get::<Option<i64>, _>("first_direct_ack")?.is_some()
+            };
             let message: Rendered =
                 serde_json::from_str(&row.try_get::<String, _>("document_json")?)?;
             let relays: Vec<String> =

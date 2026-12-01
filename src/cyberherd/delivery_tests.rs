@@ -2023,6 +2023,38 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
         .unwrap();
     assert_eq!(fanout_retry.identity, old.identity);
     assert_eq!(fanout_retry.signed.as_deref(), Some(raw.as_str()));
+    let signed = transport.sign(&retry.unsigned).await.unwrap();
+    store
+        .save_delivery_signature(&retry, &signed)
+        .await
+        .unwrap();
+    let ack = RelayAck {
+        event_id: signed.event().id.clone(),
+        relay: retry.relay.clone(),
+        at: now + 301,
+    };
+    store
+        .finish_delivery(&retry, Some(&ack), now + 301)
+        .await
+        .unwrap();
+    store
+        .finish_delivery(&fanout_retry, None, now + 301)
+        .await
+        .unwrap();
+
+    let newer_fanout = store
+        .reserve_delivery(&f.owner, now + 3602)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(newer_fanout.identity, new.identity);
+    assert!(
+        store
+            .reserve_delivery(&f.owner, now + 3602)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

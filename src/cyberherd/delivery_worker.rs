@@ -4,7 +4,7 @@ use super::{
     calendar,
     store::{
         Store,
-        delivery_state::{Job, Unsigned},
+        delivery_state::{DeliveryLane, Job, Unsigned},
     },
 };
 use crate::{
@@ -99,10 +99,15 @@ pub(crate) struct Worker<T> {
     pub owner: String,
 }
 impl<T: Transport> Worker<T> {
+    #[cfg(test)]
     pub async fn tick(&self) -> Result<Step> {
+        self.tick_for(DeliveryLane::All).await
+    }
+
+    pub async fn tick_for(&self, lane: DeliveryLane) -> Result<Step> {
         let Some(mut job) = self
             .store
-            .reserve_delivery(&self.owner, calendar::now()?)
+            .reserve_delivery_for(&self.owner, calendar::now()?, lane)
             .await?
         else {
             return Ok(Step::Idle);
@@ -133,7 +138,7 @@ impl<T: Transport> Worker<T> {
     async fn deliver(&self, job: &mut Job) -> Result<Option<RelayAck>> {
         // Idle/backoff work does not consume the core's bounded IPC admission.
         // Once selected, fresh permission still precedes signing and publication.
-        if !permitted(&self.core, job.feeding).await? {
+        if job.signed.is_none() && !permitted(&self.core, job.feeding).await? {
             return Ok(None);
         }
         let raw = match &job.signed {

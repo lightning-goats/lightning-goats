@@ -206,22 +206,30 @@ impl Config {
                     }
                 });
             }
-            let worker = super::delivery_worker::Worker {
-                store,
-                core: core.clone(),
-                transport,
-                owner: owner.into(),
-            };
-            tasks.spawn(async move {
-                let mut ticks = tokio::time::interval(Duration::from_millis(millis));
-                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    ticks.tick().await;
-                    if worker.tick().await.is_err() {
-                        tracing::warn!("member Nostr delivery held; exact signed events retained");
+            use super::store::delivery_state::DeliveryLane;
+            // An acknowledged note may still attempt fan-out. Give those
+            // attempts their own single worker and preserve capacity for first
+            // delivery even when all of the optional relays are unresponsive.
+            for lane in [DeliveryLane::First, DeliveryLane::Fanout] {
+                let worker = super::delivery_worker::Worker {
+                    store: store.clone(),
+                    core: core.clone(),
+                    transport: transport.clone(),
+                    owner: owner.into(),
+                };
+                tasks.spawn(async move {
+                    let mut ticks = tokio::time::interval(Duration::from_millis(millis));
+                    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        ticks.tick().await;
+                        if worker.tick_for(lane).await.is_err() {
+                            tracing::warn!(
+                                "member Nostr delivery held; exact signed events retained"
+                            );
+                        }
                     }
-                }
-            });
+                });
+            }
         }
         Ok(())
     }

@@ -2035,8 +2035,15 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
         .unwrap()
     {}
 
+    assert!(
+        store
+            .reserve_delivery_for(&f.owner, now, DeliveryLane::Fanout)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let old = store
-        .reserve_delivery(&f.owner, now)
+        .reserve_delivery_for(&f.owner, now, DeliveryLane::First)
         .await
         .unwrap()
         .unwrap();
@@ -2044,8 +2051,15 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
     let raw = store.save_delivery_signature(&old, &signed).await.unwrap();
     let ack = RelayAck::synthetic(&signed, &old.relay);
     store.finish_delivery(&old, Some(&ack), now).await.unwrap();
+    assert!(
+        store
+            .reserve_delivery_for(&f.owner, now + 1, DeliveryLane::First)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let fanout = store
-        .reserve_delivery(&f.owner, now + 1)
+        .reserve_delivery_for(&f.owner, now + 1, DeliveryLane::Fanout)
         .await
         .unwrap()
         .unwrap();
@@ -2075,14 +2089,14 @@ async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
     store.finish_delivery(&new, None, now + 7).await.unwrap();
 
     let retry = store
-        .reserve_delivery(&f.owner, now + 301)
+        .reserve_delivery_for(&f.owner, now + 301, DeliveryLane::First)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(retry.identity, new.identity);
     assert_eq!(retry.unsigned, new.unsigned);
     let fanout_retry = store
-        .reserve_delivery(&f.owner, now + 301)
+        .reserve_delivery_for(&f.owner, now + 301, DeliveryLane::Fanout)
         .await
         .unwrap()
         .unwrap();

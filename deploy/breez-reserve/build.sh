@@ -12,18 +12,14 @@ python_prefix=$(dirname -- "$(dirname -- "$python")")
     exit 2
 }
 [[ "$("$python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" == 3.11 ]]
-spark_rev=5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d
 nutshell_rev=3ab0137b0c6b214cecc2f883be606a668ae74e60
 cargo_target=$(realpath -m -- "${CARGO_TARGET_DIR:-$build/target}")
 
-git clone --quiet --depth 1 --branch 0.28.6 https://github.com/breez/spark-sdk.git "$build/spark"
+bash "$here/wallet/prepare-spark.sh" "$build/spark"
+spark_rev=$(git -C "$build/spark" rev-parse HEAD)
 git clone --quiet --depth 1 --branch 0.22.1 https://github.com/cashubtc/nutshell.git "$build/nutshell"
-[[ "$(git -C "$build/spark" rev-parse HEAD)" == "$spark_rev" ]]
 [[ "$(git -C "$build/nutshell" rev-parse HEAD)" == "$nutshell_rev" ]]
-git -C "$build/spark" apply "$here/wallet/spark.patch" "$here/wallet/lock.patch"
 git -C "$build/nutshell" apply "$here/mint/nutshell.patch" "$here/mint/runtime-deps.patch"
-mkdir "$build/spark/crates/lg-reserve"
-cp -a "$here/wallet/Cargo.toml" "$here/wallet/src" "$build/spark/crates/lg-reserve/"
 install -m 0644 "$here/mint/adapter.py" "$build/nutshell/cashu/lightning/goats_reserve.py"
 install -m 0644 "$here/mint/goats_fee_conversion.py" "$build/nutshell/cashu/lightning/goats_fee_conversion.py"
 install -m 0644 "$here/mint/goats_watchdog.py" "$build/nutshell/cashu/lightning/goats_watchdog.py"

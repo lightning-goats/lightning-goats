@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod backend;
 mod provider;
 mod store;
 
@@ -11,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use breez_sdk_spark::BreezSdk;
+use backend::LightningBackend;
 use lightning_invoice::{Bolt11Invoice, Bolt11InvoiceDescriptionRef, Currency};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ use store::{Admission, Journal};
 const FEE_MAX_SAT: u64 = 100;
 
 struct Wallet {
-    sdk: BreezSdk,
+    backend: Box<dyn LightningBackend>,
     identity: String,
     network: &'static str,
     journal: Mutex<Journal>,
@@ -220,9 +221,7 @@ async fn create(State(wallet): State<Shared>, Json(request): Json<Create>) -> Ap
         Admission::Known(invoice) => invoice,
         Admission::Held => return Err(HELD),
         Admission::New => {
-            let received = provider::create(&wallet.sdk, &request)
-                .await
-                .map_err(|_| HELD)?;
+            let received = wallet.backend.create(&request).await.map_err(|_| HELD)?;
             let invoice = check_created(&request, received.0, received.1, wallet.network)
                 .map_err(|_| HELD)?;
             wallet
@@ -247,7 +246,9 @@ async fn receive_status(State(wallet): State<Shared>, Path(hash): Path<String>) 
     if let Some(settlement) = saved {
         return Ok(Json(settlement));
     }
-    if let Some(settlement) = provider::receive_status(&wallet.sdk, &invoice)
+    if let Some(settlement) = wallet
+        .backend
+        .receive_status(&invoice)
         .await
         .map_err(|_| UNAVAILABLE)?
     {
@@ -265,10 +266,12 @@ fn melt_invoice(raw: &str, network: &str) -> Result<(String, u64), ApiError> {
 
 async fn estimate(State(wallet): State<Shared>, Json(request): Json<InvoiceInput>) -> Api {
     let (hash, amount) = melt_invoice(&request.invoice, wallet.network)?;
-    let fee = provider::prepare(&wallet.sdk, &request.invoice, amount)
+    let fee = wallet
+        .backend
+        .prepare(&request.invoice, amount)
         .await
         .map_err(|_| UNAVAILABLE)?
-        .1;
+        .fee_sats();
     if fee > FEE_MAX_SAT {
         return Err(INVALID);
     }
@@ -297,10 +300,12 @@ async fn pay(State(wallet): State<Shared>, Json(request): Json<Pay>) -> Api {
     {
         return Err(INVALID);
     }
-    let (prepared, quoted_fee) = provider::prepare(&wallet.sdk, &request.invoice, amount)
+    let prepared = wallet
+        .backend
+        .prepare(&request.invoice, amount)
         .await
         .map_err(|_| UNAVAILABLE)?;
-    if quoted_fee > request.max_fee_sat {
+    if prepared.fee_sats() > request.max_fee_sat {
         return Err(INVALID);
     }
     // Store the exact operation and hash before the first effectful SDK call.
@@ -310,10 +315,14 @@ async fn pay(State(wallet): State<Shared>, Json(request): Json<Pay>) -> Api {
         Admission::Held => return reconcile_send(&wallet, &request).await,
         Admission::New => {}
     }
-    if let Ok(payment) = provider::pay(&wallet.sdk, prepared, request.operation_id).await {
-        return verify_send(&wallet, &request, &payment);
+    match prepared
+        .submit(&request, &hash, amount)
+        .await
+        .map_err(|_| HELD)?
+    {
+        Some(result) => retain_send_result(&wallet, &request, result),
+        None => reconcile_send(&wallet, &request).await,
     }
-    reconcile_send(&wallet, &request).await
 }
 
 async fn send_status(State(wallet): State<Shared>, Path(operation): Path<Uuid>) -> Api {
@@ -327,17 +336,21 @@ async fn send_status(State(wallet): State<Shared>, Path(operation): Path<Uuid>) 
 }
 
 async fn reconcile_send(wallet: &Wallet, request: &Pay) -> Api {
-    let Some(payment) = provider::outgoing(&wallet.sdk, request.operation_id).await else {
+    let (hash, amount) = melt_invoice(&request.invoice, wallet.network)?;
+    let Some(result) = wallet
+        .backend
+        .outgoing(request, &hash, amount)
+        .await
+        .map_err(|_| HELD)?
+    else {
         return Ok(Json(
             json!({"state": "pending", "operation_id": request.operation_id}),
         ));
     };
-    verify_send(wallet, request, &payment)
+    retain_send_result(wallet, request, result)
 }
 
-fn verify_send(wallet: &Wallet, request: &Pay, payment: &breez_sdk_spark::Payment) -> Api {
-    let (hash, amount) = melt_invoice(&request.invoice, wallet.network)?;
-    let result = provider::send_status(request, payment, &hash, amount).map_err(|_| HELD)?;
+fn retain_send_result(wallet: &Wallet, request: &Pay, result: Value) -> Api {
     if result["state"] == "settled" || result["state"] == "failed" {
         wallet.with_journal(|journal| journal.record_send(request.operation_id, &result))?;
     }
@@ -351,14 +364,8 @@ async fn health(State(wallet): State<Shared>) -> Api {
 }
 
 async fn balance(State(wallet): State<Shared>) -> Api {
-    let info = wallet
-        .sdk
-        .get_info(breez_sdk_spark::GetInfoRequest {
-            ensure_synced: Some(false),
-        })
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-    if info.last_sync_error.is_some()
+    let info = wallet.backend.info().await.map_err(|_| UNAVAILABLE)?;
+    if info.sync_failed
         || info
             .last_synced_at
             .is_none_or(|at| now().saturating_sub(at) > 750)
@@ -432,26 +439,17 @@ async fn main() -> Result<()> {
         network,
         &hex::encode(Sha256::digest(seed.as_bytes())),
     )?;
-    let sdk = provider::connect(
-        &state,
-        network,
-        seed,
-        if network == "mainnet" {
-            Some(credential(&credentials, "breez-api-key")?)
-        } else {
-            None
-        },
-    )
-    .await?;
-    let info = sdk
-        .get_info(breez_sdk_spark::GetInfoRequest {
-            ensure_synced: Some(false),
-        })
-        .await?;
-    journal.bind_wallet(&info.identity_pubkey)?;
+    let selected = match env::var("LG_RESERVE_BACKEND") {
+        Ok(selected) => selected,
+        Err(env::VarError::NotPresent) => "breez-spark".into(),
+        Err(error) => return Err(error.into()),
+    };
+    let backend = provider::load(&selected, &state, &credentials, network, seed).await?;
+    let info = backend.info().await?;
+    journal.bind_wallet(&info.identity)?;
     let wallet = Arc::new(Wallet {
-        sdk,
-        identity: info.identity_pubkey,
+        backend,
+        identity: info.identity,
         network,
         journal: Mutex::new(journal),
         spending_enabled,
@@ -489,7 +487,7 @@ async fn main() -> Result<()> {
             }
         ),
     )?;
-    wallet.sdk.disconnect().await?;
+    wallet.backend.disconnect().await?;
     Ok(())
 }
 
@@ -515,6 +513,128 @@ mod tests {
             .build_signed(|message| Secp256k1::new().sign_ecdsa_recoverable(message, &key))
             .unwrap()
             .to_string()
+    }
+
+    #[derive(Default)]
+    struct FixtureBackend {
+        submissions: std::sync::atomic::AtomicUsize,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    struct FixtureQuote<'a>(&'a FixtureBackend);
+
+    impl backend::PreparedPayment for FixtureQuote<'_> {
+        fn fee_sats(&self) -> u64 {
+            1
+        }
+
+        fn submit<'a>(
+            self: Box<Self>,
+            _request: &'a Pay,
+            _hash: &'a str,
+            _amount: u64,
+        ) -> backend::BackendFuture<'a, Option<Value>>
+        where
+            Self: 'a,
+        {
+            Box::pin(async move {
+                self.0
+                    .submissions
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(None)
+            })
+        }
+    }
+
+    impl LightningBackend for FixtureBackend {
+        fn info(&self) -> backend::BackendFuture<'_, backend::WalletInfo> {
+            panic!("unexpected balance query")
+        }
+
+        fn create<'a>(&'a self, _: &'a Create) -> backend::BackendFuture<'a, (String, String)> {
+            panic!("unexpected receive")
+        }
+
+        fn receive_status<'a>(
+            &'a self,
+            _: &'a Invoice,
+        ) -> backend::BackendFuture<'a, Option<Value>> {
+            panic!("unexpected receive status")
+        }
+
+        fn prepare<'a>(
+            &'a self,
+            _: &'a str,
+            _: u64,
+        ) -> backend::BackendFuture<'a, Box<dyn backend::PreparedPayment + 'a>> {
+            Box::pin(async move {
+                Ok(Box::new(FixtureQuote(self)) as Box<dyn backend::PreparedPayment>)
+            })
+        }
+
+        fn outgoing<'a>(
+            &'a self,
+            request: &'a Pay,
+            hash: &'a str,
+            amount: u64,
+        ) -> backend::BackendFuture<'a, Option<Value>> {
+            Box::pin(async move {
+                let calls = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if calls == 0 {
+                    return Ok(None);
+                }
+                assert_eq!(
+                    self.submissions.load(std::sync::atomic::Ordering::SeqCst),
+                    1
+                );
+                Ok(Some(json!({
+                    "state": "settled", "operation_id": request.operation_id,
+                    "payment_hash": hash, "amount_sat": amount, "fee_sat": 1,
+                    "preimage": hex::encode([8;32]),
+                })))
+            })
+        }
+
+        fn disconnect(&self) -> backend::BackendFuture<'_, ()> {
+            panic!("unexpected disconnect")
+        }
+    }
+
+    #[tokio::test]
+    async fn alternate_backend_recovers_original_submission_by_operation_id() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = Journal::open(root.path(), "mainnet", "fixture-seed").unwrap();
+        let wallet = Arc::new(Wallet {
+            backend: Box::new(FixtureBackend::default()),
+            identity: "fixture-wallet".into(),
+            network: "mainnet",
+            journal: Mutex::new(journal),
+            spending_enabled: true,
+        });
+        let request = Pay {
+            operation_id: Uuid::new_v4(),
+            invoice: signed_invoice(sha256::Hash::hash(b"fixture"), 21),
+            max_fee_sat: 1,
+        };
+        let id = request.operation_id;
+        let first = pay(State(wallet.clone()), Json(request))
+            .await
+            .map_err(|e| e.1)
+            .unwrap()
+            .0;
+        assert_eq!(first["state"], "pending");
+        let recovered = send_status(State(wallet.clone()), Path(id))
+            .await
+            .map_err(|e| e.1)
+            .unwrap()
+            .0;
+        assert_eq!(recovered["state"], "settled");
+        let retry = send_status(State(wallet), Path(id))
+            .await
+            .map_err(|e| e.1)
+            .unwrap()
+            .0;
+        assert_eq!(retry, recovered);
     }
 
     #[test]

@@ -21,13 +21,13 @@ NIP-65 record authorizes extra public delivery destinations. Hints never become
 private inbox authority. Discovery uses configured public
 readable relays and excludes Send It, which denies subscriptions.
 
-New CyberHerd notes freeze base plus recipient read relays with their immutable
-message record, outside network work/write locks and with source-cursor recheck.
-The author’s verified write relays are also included. Their existing per-relay
-outbox and receipts retry exact signed bytes. The core plans its configured
-relays before optional NIP-65 discovery. A separate worker records discovered
-destinations against the same signed event, even if a direct relay has already
-acknowledged it. The core allows up to four publication attempts in flight and
+New CyberHerd notes freeze configured destinations with their message. A
+separate worker resolves the author's signed write relays and the recipients'
+signed read relays, adding them to the retained plan. A first direct ACK can
+commit while discovery runs. Both the initial and supplemental destinations
+use the same signed event. The core applies the same configured-first rule
+and records its supplemental routes in the publication journal.
+The core allows up to four publication attempts in flight and
 prioritizes configured direct relays for notes awaiting their first direct
 ACK. Up to eight addressed
 users/eight inbox relays each, eight author write relays, and up to eight configured relays fit the 80-destination public limit.

@@ -84,62 +84,32 @@ impl Store {
         tx.commit().await?;
         Ok(())
     }
-    /// Discover routing before taking the write transaction. Freeze the same
-    /// source sequence only; another worker advancing the cursor causes a retry.
-    pub async fn queue_next_routed_delivery<Q: crate::cyberherd::relay::Query>(
-        &self,
-        owner: &str,
-        base: &[String],
-        router: &crate::relay_routing::Router<Q>,
-        now: i64,
-    ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let row = sqlx::query("SELECT e.* FROM domain_events e JOIN delivery_cursors c ON c.owner=e.owner WHERE e.owner=? AND e.seq>c.through ORDER BY e.seq LIMIT 1")
-            .bind(owner).fetch_optional(&mut *tx).await?;
-        let Some(row) = row else { return Ok(false) };
-        let event = super::StoredEvent {
-            seq: row.try_get("seq")?,
-            owner: row.try_get("owner")?,
-            cycle: row.try_get("cycle")?,
-            source_id: row.try_get("source_id")?,
-            event_type: row.try_get("event_type")?,
-            snapshot_json: row.try_get("snapshot_json")?,
-        };
-        let catalog = load_catalog(&mut tx, owner).await?;
-        let message = delivery::render(&event, &catalog)?;
-        tx.commit().await?;
-        let (content, tags) = message
-            .as_ref()
-            .map(|m| {
-                let tags: Vec<_> = std::iter::once(&m.member)
-                    .chain(m.additional_members.iter())
-                    .map(|p| vec!["p".into(), p.clone()])
-                    .collect();
-                (m.nostr.as_str(), tags)
-            })
-            .unwrap_or(("", vec![]));
-        let relays = router
-            .public_interaction_relays(owner, content, &tags, base, now)
-            .await?;
-        self.queue_next_delivery_expected(owner, &relays, now, Some(event.seq))
-            .await
-    }
-
     pub async fn queue_next_delivery(
         &self,
         owner: &str,
         relays: &[String],
         now: i64,
     ) -> Result<bool> {
-        self.queue_next_delivery_expected(owner, relays, now, None)
+        self.queue_next_delivery_with_routes(owner, relays, now, false)
             .await
     }
-    async fn queue_next_delivery_expected(
+
+    pub(crate) async fn queue_next_delivery_for_discovery(
         &self,
         owner: &str,
         relays: &[String],
         now: i64,
-        expected: Option<i64>,
+    ) -> Result<bool> {
+        self.queue_next_delivery_with_routes(owner, relays, now, true)
+            .await
+    }
+
+    async fn queue_next_delivery_with_routes(
+        &self,
+        owner: &str,
+        relays: &[String],
+        now: i64,
+        discover: bool,
     ) -> Result<bool> {
         let relays = crate::relay_routing::public_relays(relays)?;
         if now < 0 {
@@ -151,15 +121,14 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         let row =
-            sqlx::query("SELECT * FROM domain_events WHERE owner=? AND seq>? ORDER BY seq LIMIT 1")
+            sqlx::query("SELECT * FROM domain_events WHERE owner=? AND seq>?
+                 AND event_type NOT IN ('presentation_routes_requested','presentation_routes_resolved')
+                 ORDER BY seq LIMIT 1")
                 .bind(owner)
                 .bind(cursor)
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some(row) = row else { return Ok(false) };
-        if expected.is_some_and(|seq| row.get::<i64, _>("seq") != seq) {
-            return Ok(false);
-        }
         let event = super::StoredEvent {
             seq: row.try_get("seq")?,
             owner: row.try_get("owner")?,
@@ -184,6 +153,9 @@ impl Store {
                     "SELECT COUNT(*) FROM (
                         SELECT 1 FROM delivery_messages m
                         LEFT JOIN delivery_overlay o USING(owner,identity)
+                        LEFT JOIN domain_events resolved ON resolved.owner=m.owner
+                          AND resolved.source_id='presentation-routes-resolved:' || m.identity
+                          AND resolved.event_type='presentation_routes_resolved'
                         WHERE m.owner=? AND (
                             (o.identity IS NOT NULL AND o.event_seq IS NULL) OR EXISTS (
                                 SELECT 1 FROM delivery_destinations d
@@ -191,7 +163,8 @@ impl Store {
                                 AND (? OR d.destination NOT LIKE 'stream:%')
                                 AND (SELECT COUNT(*) FROM delivery_receipts r
                                      WHERE r.owner=d.owner AND r.identity=d.identity
-                                     AND r.destination=d.destination)<json_array_length(m.relays_json)
+                                     AND r.destination=d.destination)
+                                    <json_array_length(COALESCE(resolved.snapshot_json,m.relays_json))
                                 AND (d.destination LIKE 'stream:%' OR NOT EXISTS (
                                     SELECT 1 FROM delivery_receipts r
                                     WHERE r.owner=d.owner AND r.identity=d.identity
@@ -249,6 +222,20 @@ impl Store {
                 sqlx::query("INSERT INTO delivery_messages(owner,identity,source_seq,document_json,relays_json,created_at) VALUES(?,?,?,?,?,?)")
                     .bind(owner).bind(&message.identity).bind(event.seq).bind(serde_json::to_string(&message)?).bind(serde_json::to_string(&relays)?).bind(now).execute(&mut *tx).await?;
                 insert_destinations(&mut tx, owner, &message, None, self.stream_chat).await?;
+                if discover {
+                    sqlx::query(
+                        "INSERT INTO domain_events(owner,cycle,source_id,event_type,snapshot_json)
+                                 VALUES(?,?,?,'presentation_routes_requested','null')",
+                    )
+                    .bind(owner)
+                    .bind(message.cycle)
+                    .bind(format!(
+                        "presentation-routes-requested:{}",
+                        message.identity
+                    ))
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 if event.event_type != "primal_invoice_mismatch" {
                     sqlx::query("INSERT INTO delivery_overlay(owner,identity) VALUES(?,?)")
                         .bind(owner)
@@ -266,6 +253,50 @@ impl Store {
         tx.commit().await?;
         Ok(true)
     }
+    /// Resolve only requests recorded with the current generator. Released
+    /// deployments never wake old notes just to supplement their destinations.
+    pub(crate) async fn discover_delivery_routes<Q: crate::cyberherd::relay::Query>(
+        &self,
+        owner: &str,
+        router: &crate::relay_routing::Router<Q>,
+        now: i64,
+    ) -> Result<bool> {
+        let row = sqlx::query(
+            "SELECT m.document_json,m.relays_json FROM delivery_messages m
+             JOIN domain_events requested ON requested.owner=m.owner
+                AND requested.source_id='presentation-routes-requested:' || m.identity
+                AND requested.event_type='presentation_routes_requested'
+             LEFT JOIN domain_events resolved ON resolved.owner=m.owner
+                AND resolved.source_id='presentation-routes-resolved:' || m.identity
+             WHERE m.owner=? AND m.created_at>? AND resolved.seq IS NULL
+             ORDER BY m.source_seq LIMIT 1",
+        )
+        .bind(owner)
+        .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else { return Ok(false) };
+        let message: Rendered = serde_json::from_str(&row.try_get::<String, _>("document_json")?)?;
+        let base: Vec<String> = serde_json::from_str(&row.try_get::<String, _>("relays_json")?)?;
+        let tags: Vec<_> = std::iter::once(&message.member)
+            .chain(&message.additional_members)
+            .map(|p| vec!["p".into(), p.clone()])
+            .collect();
+        let routes = router
+            .public_interaction_relays(owner, &message.nostr, &tags, &base, now)
+            .await
+            .unwrap_or(base);
+        sqlx::query("INSERT INTO domain_events(owner,cycle,source_id,event_type,snapshot_json)
+                     VALUES(?,?,?,'presentation_routes_resolved',?) ON CONFLICT(owner,source_id) DO NOTHING")
+            .bind(owner)
+            .bind(message.cycle)
+            .bind(format!("presentation-routes-resolved:{}", message.identity))
+            .bind(serde_json::to_string(&routes)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(true)
+    }
+
     #[cfg(test)]
     pub(crate) async fn reserve_delivery(&self, owner: &str, now: i64) -> Result<Option<Job>> {
         self.reserve_delivery_for(owner, now, DeliveryLane::All)
@@ -293,7 +324,8 @@ impl Store {
         // relay or a waiting branch does not block other messages.
         let rows = sqlx::query(
             "WITH candidates AS (
-                SELECT w.*,m.document_json,m.relays_json,m.created_at,m.source_seq,
+                SELECT w.*,m.document_json,COALESCE(resolved.snapshot_json,m.relays_json) AS relays_json,
+                       m.created_at,m.source_seq,
                        d.branch,d.target_json,
                        (SELECT COUNT(*) FROM delivery_receipts r WHERE r.owner=w.owner
                         AND r.identity=w.identity AND r.destination=w.destination) AS receipts,
@@ -304,6 +336,9 @@ impl Store {
                 FROM delivery_work w
                 JOIN delivery_messages m USING(owner,identity)
                 JOIN delivery_destinations d USING(owner,identity,destination)
+                LEFT JOIN domain_events resolved ON resolved.owner=m.owner
+                  AND resolved.source_id='presentation-routes-resolved:' || m.identity
+                  AND resolved.event_type='presentation_routes_resolved'
                 WHERE w.owner=? AND (? OR d.destination NOT LIKE 'stream:%') AND w.lease_until<=?
              ), classified AS (
                 SELECT *, CASE WHEN destination LIKE 'stream:%' THEN receipts>0

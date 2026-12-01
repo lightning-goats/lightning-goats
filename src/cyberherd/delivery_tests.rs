@@ -2368,7 +2368,7 @@ async fn chat_opt_out_retains_confirmed_feeding_note_and_overlay_with_live_strea
 }
 
 #[tokio::test]
-async fn nip65_recipient_read_relays_are_frozen_with_the_message_before_signing() {
+async fn direct_member_delivery_can_finish_before_durable_nip65_route_discovery() {
     use crate::cyberherd::relay::{Filter, Query, ReadBatch};
     struct Lists(VerifiedEvent);
     impl Query for Lists {
@@ -2409,23 +2409,67 @@ async fn nip65_recipient_read_relays_are_frozen_with_the_message_before_signing(
     ))
     .unwrap();
     let router = crate::relay_routing::Router::with_source(Lists(list)).unwrap();
+    let base = ["wss://base.example/".into()];
     while f
         .store
-        .queue_next_routed_delivery(&f.owner, &["wss://base.example/".into()], &router, now)
+        .queue_next_delivery_for_discovery(&f.owner, &base, now)
         .await
         .unwrap()
     {}
-    let db = SqlitePool::connect(&f.url).await.unwrap();
-    let plans: Vec<String> = sqlx::query_scalar("SELECT relays_json FROM delivery_messages")
-        .fetch_all(&db)
+    let first = f
+        .store
+        .reserve_delivery_for(&f.owner, now, DeliveryLane::First)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.remaining_relays, base);
+    let signed = Fake::default().sign(&first.unsigned).await.unwrap();
+    let raw = f
+        .store
+        .save_delivery_signature(&first, &signed)
         .await
         .unwrap();
-    assert!(!plans.is_empty());
-    for raw in plans {
-        let relays: Vec<String> = serde_json::from_str(&raw).unwrap();
-        assert!(relays.contains(&"wss://member-inbox.example/".into()));
-        assert!(!relays.contains(&"wss://member-write.example/".into()));
-    }
+    f.store
+        .finish_delivery(
+            &first,
+            Some(&RelayAck::synthetic(&signed, &first.relay)),
+            now,
+        )
+        .await
+        .unwrap();
+
+    // A fresh connection recovers discovery after the first direct ACK.
+    let restored = Store::connect(&f.url).await.unwrap();
+    assert!(
+        restored
+            .discover_delivery_routes(&f.owner, &router, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !restored
+            .discover_delivery_routes(&f.owner, &router, now)
+            .await
+            .unwrap()
+    );
+    let fanout = restored
+        .reserve_delivery_for(&f.owner, now + 1, DeliveryLane::Fanout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fanout.identity, first.identity);
+    assert_eq!(fanout.destination, first.destination);
+    assert_eq!(fanout.signed.as_deref(), Some(raw.as_str()));
+    assert_eq!(fanout.remaining_relays, ["wss://member-inbox.example/"]);
+
+    let db = SqlitePool::connect(&f.url).await.unwrap();
+    let plan: String =
+        sqlx::query_scalar("SELECT relays_json FROM delivery_messages WHERE identity=?")
+            .bind(&first.identity)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(serde_json::from_str::<Vec<String>>(&plan).unwrap(), base);
     assert_eq!(f.core.feed_credit_sats().await.unwrap(), 0);
     db.close().await;
 }

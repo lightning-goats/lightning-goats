@@ -85,9 +85,35 @@ impl LedgerStore {
     }
 
     pub async fn reserve_zap_receipt(&self) -> Result<Option<ZapReceiptJob>> {
+        self.reserve_zap_receipt_for(None).await
+    }
+
+    pub(crate) async fn reserve_zap_receipt_for(
+        &self,
+        follow_up: Option<bool>,
+    ) -> Result<Option<ZapReceiptJob>> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let row=sqlx::query("SELECT j.settlement_id,j.source_event_seq,j.paid_at,j.signed_json,z.invoice,z.request_json,z.payee_pubkey,z.receipt_pubkey,z.amount_msat,z.description_hash,d.relay FROM zap_receipt_jobs j JOIN zap_invoice_terms z USING(receive_request_id) LEFT JOIN zap_receipt_relays d ON d.settlement_id=j.settlement_id AND d.published=0 AND d.next_attempt<=unixepoch() WHERE j.next_attempt<=unixepoch() AND (j.lease_until IS NULL OR j.lease_until<unixepoch()) AND (d.relay IS NOT NULL OR NOT EXISTS(SELECT 1 FROM zap_receipt_relays WHERE settlement_id=j.settlement_id)) ORDER BY j.source_event_seq,d.next_attempt,d.relay LIMIT 1")
-            .fetch_optional(&mut *tx).await?;
+        let row = sqlx::query(
+            "WITH candidates AS (
+                SELECT j.settlement_id,j.source_event_seq,j.paid_at,j.signed_json,z.invoice,
+                       z.request_json,z.payee_pubkey,z.receipt_pubkey,z.amount_msat,z.description_hash,
+                       d.relay,d.next_attempt AS relay_due,
+                       EXISTS(SELECT 1 FROM zap_receipt_relays p
+                              WHERE p.settlement_id=j.settlement_id AND p.published=1) AS follow_up
+                FROM zap_receipt_jobs j JOIN zap_invoice_terms z USING(receive_request_id)
+                LEFT JOIN zap_receipt_relays d ON d.settlement_id=j.settlement_id
+                    AND d.published=0 AND d.next_attempt<=unixepoch()
+                WHERE j.next_attempt<=unixepoch()
+                    AND (j.lease_until IS NULL OR j.lease_until<unixepoch())
+                    AND (d.relay IS NOT NULL OR NOT EXISTS(
+                        SELECT 1 FROM zap_receipt_relays WHERE settlement_id=j.settlement_id))
+             )
+             SELECT * FROM candidates WHERE follow_up=COALESCE(?,follow_up)
+             ORDER BY follow_up,source_event_seq,relay_due,relay LIMIT 1",
+        )
+        .bind(follow_up)
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some(row) = row else {
             tx.commit().await?;
             return Ok(None);
@@ -169,6 +195,28 @@ impl LedgerStore {
         Ok(stored)
     }
 
+    pub(crate) async fn due_zap_receipt_relays(&self, job: &ZapReceiptJob) -> Result<Vec<String>> {
+        let relays: Vec<String> = sqlx::query_scalar(
+            "SELECT r.relay FROM zap_receipt_relays r JOIN zap_receipt_jobs j USING(settlement_id)
+             WHERE r.settlement_id=? AND j.lease_id=? AND j.lease_until>=unixepoch()
+             AND r.published=0 AND r.next_attempt<=unixepoch()
+             ORDER BY r.next_attempt,r.relay",
+        )
+        .bind(job.settlement_id)
+        .bind(job.lease_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        if relays.is_empty()
+            || relays.len() > 8
+            || relays
+                .iter()
+                .any(|relay| !job.request.receipt_relays().contains(relay))
+        {
+            bail!("zap receipt has no due verified destination for this lease");
+        }
+        Ok(relays)
+    }
+
     pub async fn finish_zap_receipt_step(
         &self,
         job: &ZapReceiptJob,
@@ -178,12 +226,26 @@ impl LedgerStore {
         if published && signing_failed {
             bail!("contradictory zap receipt completion");
         }
+        if signing_failed {
+            return self.finish_zap_receipt_relays(job, &[]).await;
+        }
+        self.finish_zap_receipt_relays(job, &[(job.relay.clone(), published)])
+            .await
+    }
+
+    /// An empty result releases a failed signing attempt. Each completed relay
+    /// has its own outcome; a canceled request leaves its original route due.
+    pub(crate) async fn finish_zap_receipt_relays(
+        &self,
+        job: &ZapReceiptJob,
+        outcomes: &[(String, bool)],
+    ) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let owned:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zap_receipt_jobs WHERE settlement_id=? AND lease_id=? AND lease_until>=unixepoch())").bind(job.settlement_id).bind(job.lease_id.to_string()).fetch_one(&mut *tx).await?;
         if !owned {
             bail!("zap receipt lease is no longer owned");
         }
-        if published {
+        if outcomes.iter().any(|(_, published)| *published) {
             let signed: bool = sqlx::query_scalar(
                 "SELECT event_id IS NOT NULL FROM zap_receipt_jobs WHERE settlement_id=?",
             )
@@ -194,11 +256,23 @@ impl LedgerStore {
                 bail!("unsigned zap receipt cannot be marked published");
             }
         }
-        if signing_failed {
+        if outcomes.is_empty() {
             sqlx::query("UPDATE zap_receipt_jobs SET signing_attempts=signing_attempts+1,next_attempt=unixepoch()+min(3600,30*(1<<min(signing_attempts,6))) WHERE settlement_id=?").bind(job.settlement_id).execute(&mut *tx).await?;
-        } else {
-            let updated=sqlx::query("UPDATE zap_receipt_relays SET published=?,attempts=attempts+1,next_attempt=unixepoch()+min(3600,30*(1<<min(attempts,6))) WHERE settlement_id=? AND relay=?")
-                .bind(i64::from(published)).bind(job.settlement_id).bind(&job.relay).execute(&mut *tx).await?;
+        }
+        for (relay, published) in outcomes {
+            if !job.request.receipt_relays().contains(relay) {
+                bail!("zap receipt destination differs from the signed request");
+            }
+            let updated = sqlx::query(
+                "UPDATE zap_receipt_relays SET published=?,attempts=attempts+1,
+                 next_attempt=unixepoch()+min(3600,30*(1<<min(attempts,6)))
+                 WHERE settlement_id=? AND relay=? AND published=0",
+            )
+            .bind(*published)
+            .bind(job.settlement_id)
+            .bind(relay)
+            .execute(&mut *tx)
+            .await?;
             if updated.rows_affected() != 1 {
                 bail!("zap receipt destination differs from the durable intent");
             }

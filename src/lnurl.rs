@@ -473,11 +473,12 @@ mod tests {
                 assert!(!request.zap);
                 let description_hash = hex::encode(Sha256::digest(request.description));
                 let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-                Ok(crate::test_invoices::invoice_with_payment_hash(
+                Ok(crate::test_invoices::invoice_with_expiry(
                     10_000,
                     &description_hash,
                     created,
                     [42; 32],
+                    std::time::Duration::from_secs(900),
                 ))
             })
         }

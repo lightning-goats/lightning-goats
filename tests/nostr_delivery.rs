@@ -90,6 +90,36 @@ async fn signing_transport_and_announcement_relays_are_independent() {
 }
 
 #[tokio::test]
+async fn payment_note_signing_falls_back_to_a_healthy_bunker_and_preserves_the_intent() {
+    let mut fixture = Fixture::new("note_first_bunker_fails");
+    fixture.config.bunker_relays = Some(vec![
+        "wss://offline.bunker.invalid/".to_owned(),
+        "wss://healthy.bunker.invalid/".to_owned(),
+    ]);
+    let client = fixture.client();
+    let event = client.sign_kind1("payment note", tags()).await.unwrap();
+    let _ = client.sign_kind1("next note", tags()).await.unwrap();
+
+    let signs: Vec<_> = fixture
+        .trace()
+        .into_iter()
+        .filter(|call| call["phase"] == "sign")
+        .collect();
+    assert_eq!(signs.len(), 3);
+    assert_eq!(
+        signs[0]["bunker_relays"],
+        json!(["wss://offline.bunker.invalid/"])
+    );
+    assert_eq!(
+        signs[1]["bunker_relays"],
+        json!(["wss://healthy.bunker.invalid/"])
+    );
+    assert_eq!(signs[2]["bunker_relays"], signs[1]["bunker_relays"]);
+    assert_eq!(signs[0]["payload"], signs[1]["payload"]);
+    assert_eq!(signs[1]["payload"]["created_at"], event.created_at);
+}
+
+#[tokio::test]
 async fn exact_message_round_trips_and_only_signing_gets_client_credentials() {
     let fixture = Fixture::new("success");
     let client = fixture.client();

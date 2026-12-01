@@ -44,6 +44,19 @@ pub async fn poll_core(
     store.ingest_core(owner, &page).await
 }
 
+/// Only the ordered, already-confirmed head can bypass relay discovery.
+pub(crate) async fn freeze_feeding_head(store: &Store, owner: &str) -> Result<Option<Step>> {
+    let Some(head) = store.ingress_head(owner).await? else {
+        return Ok(None);
+    };
+    if !matches!(head.input, Input::Feeding(_)) {
+        return Ok(None);
+    }
+    Ok(Some(Step::Feeding(Box::new(
+        store.freeze_feeding_barrier(owner, head.seq).await?,
+    ))))
+}
+
 pub async fn step(store: &Store, owner: &str, environment: Environment<'_>) -> Result<Step> {
     if environment.targets.owner() != owner || environment.now < 0 {
         bail!("ordered worker scope/time mismatch");

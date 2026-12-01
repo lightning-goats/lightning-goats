@@ -35,7 +35,14 @@ impl Unsigned {
         Ok(())
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Clone, Copy)]
+pub(crate) enum DeliveryLane {
+    First,
+    Fanout,
+    #[cfg(test)]
+    All,
+}
+
 pub(crate) struct Job {
     pub owner: String,
     pub identity: String,
@@ -258,7 +265,24 @@ impl Store {
         tx.commit().await?;
         Ok(true)
     }
+    #[cfg(test)]
     pub(crate) async fn reserve_delivery(&self, owner: &str, now: i64) -> Result<Option<Job>> {
+        self.reserve_delivery_for(owner, now, DeliveryLane::All)
+            .await
+    }
+
+    pub(crate) async fn reserve_delivery_for(
+        &self,
+        owner: &str,
+        now: i64,
+        lane: DeliveryLane,
+    ) -> Result<Option<Job>> {
+        let follow_up = match lane {
+            DeliveryLane::First => Some(false),
+            DeliveryLane::Fanout => Some(true),
+            #[cfg(test)]
+            DeliveryLane::All => None,
+        };
         if now < 0 {
             bail!("negative delivery observation");
         }
@@ -280,9 +304,14 @@ impl Store {
                 JOIN delivery_messages m USING(owner,identity)
                 JOIN delivery_destinations d USING(owner,identity,destination)
                 WHERE w.owner=? AND (? OR d.destination NOT LIKE 'stream:%') AND w.lease_until<=?
+             ), classified AS (
+                SELECT *, CASE WHEN destination LIKE 'stream:%' THEN receipts>0
+                               ELSE first_direct_ack IS NOT NULL END AS follow_up
+                FROM candidates
              )
-             SELECT * FROM candidates WHERE receipts<json_array_length(relays_json)
+             SELECT * FROM classified WHERE receipts<json_array_length(relays_json)
              AND (destination LIKE 'stream:%' OR first_direct_ack IS NULL OR first_direct_ack>?)
+             AND (follow_up=COALESCE(?,follow_up))
              ORDER BY CASE
                         WHEN first_direct_ack IS NULL AND destination='broadcast:note' THEN 0
                         WHEN first_direct_ack IS NULL AND destination NOT LIKE 'stream:%' THEN 1
@@ -293,16 +322,13 @@ impl Store {
         .bind(self.stream_chat)
         .bind(now)
         .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))
+        .bind(follow_up)
         .fetch_all(&mut *tx)
         .await?;
         for row in rows {
             let identity: String = row.try_get("identity")?;
             let destination: String = row.try_get("destination")?;
-            let had_receipt = if destination.starts_with("stream:") {
-                row.try_get::<i64, _>("receipts")? > 0
-            } else {
-                row.try_get::<Option<i64>, _>("first_direct_ack")?.is_some()
-            };
+            let had_receipt: bool = row.try_get("follow_up")?;
             let message: Rendered =
                 serde_json::from_str(&row.try_get::<String, _>("document_json")?)?;
             let relays: Vec<String> =

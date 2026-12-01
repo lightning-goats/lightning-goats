@@ -444,6 +444,58 @@ async fn exact_request_alias_binding_settlement_duplicates_and_distinct_invoices
 }
 
 #[tokio::test]
+async fn new_zap_receipt_is_reserved_before_older_relay_fanout() {
+    let f = Fixture::new(true).await;
+    let raw = serde_json::to_string(&nostr::signed(
+        1,
+        9734,
+        100,
+        "",
+        vec![
+            vec!["p".into(), f.payee.clone()],
+            vec!["amount".into(), "10000".into()],
+            vec![
+                "relays".into(),
+                "wss://first.example/".into(),
+                "wss://second.example/".into(),
+            ],
+        ],
+    ))
+    .unwrap();
+    f.issue_and_credit(&raw).await;
+    let first = f.ledger.reserve_zap_receipt().await.unwrap().unwrap();
+    let signed = VerifiedEvent::verify(nostr::signed(
+        3,
+        9735,
+        first.paid_at,
+        "",
+        first.request.receipt_tags(&first.invoice).unwrap(),
+    ))
+    .unwrap();
+    let original = f
+        .ledger
+        .save_signed_zap_receipt(&first, &signed)
+        .await
+        .unwrap();
+    f.ledger
+        .finish_zap_receipt_step(&first, true, false)
+        .await
+        .unwrap();
+
+    f.issue_and_credit(&raw).await;
+    let new_first = f.ledger.reserve_zap_receipt().await.unwrap().unwrap();
+    assert_ne!(new_first.settlement_id, first.settlement_id);
+    assert!(new_first.signed_json.is_none());
+    let old_follow_up = f.ledger.reserve_zap_receipt().await.unwrap().unwrap();
+    assert_eq!(old_follow_up.settlement_id, first.settlement_id);
+    assert_eq!(
+        old_follow_up.signed_json.as_deref(),
+        Some(original.as_str())
+    );
+    assert_ne!(old_follow_up.relay, first.relay);
+}
+
+#[tokio::test]
 async fn signed_receipt_retry_survives_reopen_with_the_exact_same_bytes() {
     let f = Fixture::new(true).await;
     f.issue_and_credit(&f.raw_zap()).await;

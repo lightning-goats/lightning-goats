@@ -94,21 +94,33 @@ impl Config {
         let generator_store = store.clone();
         let generator_owner = owner.to_owned();
         let relays = self.relays.clone();
-        let router = crate::relay_routing::Router::new(&relays)?;
+        let discovery = if nak.is_some() {
+            Some(crate::relay_routing::Router::new(&relays)?)
+        } else {
+            None
+        };
+        let discover = discovery.is_some();
         tasks.spawn(async move {
             let mut ticks = tokio::time::interval(Duration::from_millis(millis));
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
                 let result = async {
-                    generator_store
-                        .queue_next_routed_delivery(
-                            &generator_owner,
-                            &relays,
-                            &router,
-                            calendar::now()?,
-                        )
-                        .await?;
+                    for _ in 0..16 {
+                        let now = calendar::now()?;
+                        let queued = if discover {
+                            generator_store
+                                .queue_next_delivery_for_discovery(&generator_owner, &relays, now)
+                                .await?
+                        } else {
+                            generator_store
+                                .queue_next_delivery(&generator_owner, &relays, now)
+                                .await?
+                        };
+                        if !queued {
+                            break;
+                        }
+                    }
                     generator_store
                         .resolve_legacy_delivery(&generator_owner)
                         .await?;
@@ -120,6 +132,26 @@ impl Config {
                 }
             }
         });
+        if let Some(router) = discovery {
+            let routing_store = store.clone();
+            let routing_owner = owner.to_owned();
+            tasks.spawn(async move {
+                let mut ticks = tokio::time::interval(Duration::from_millis(millis));
+                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    ticks.tick().await;
+                    let result = async {
+                        routing_store
+                            .discover_delivery_routes(&routing_owner, &router, calendar::now()?)
+                            .await
+                    }
+                    .await;
+                    if result.is_err() {
+                        tracing::warn!("optional member relay discovery deferred");
+                    }
+                }
+            });
+        }
         let overlay_store = store.clone();
         let overlay_owner = owner.to_owned();
         let overlay_core = core.clone();

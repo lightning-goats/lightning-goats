@@ -15,7 +15,8 @@ esac
 # signed Release metadata and package hashes using the runner's existing keys.
 # No IP pinning, DNS override, unsigned repository or TLS exception is used.
 for mirror in https://mirrors.edge.kernel.org/ubuntu https://archive.ubuntu.com/ubuntu https://security.ubuntu.com/ubuntu; do
-  if curl --fail --silent --show-error --head --connect-timeout 3 --max-time 8 \
+  if curl --fail --silent --show-error --head --connect-timeout 12 --max-time 20 \
+      --retry 1 --retry-delay 1 --retry-max-time 42 \
       "${mirror}/dists/${VERSION_CODENAME}/InRelease" > /dev/null; then
     printf '%s\n' "$mirror" > /etc/apt/apt-mirrors.txt
     echo "Selected reachable Ubuntu mirror: $mirror"

@@ -35,7 +35,7 @@ impl Unsigned {
         Ok(())
     }
 }
-#[derive(Clone, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) enum DeliveryLane {
     First,
     Fanout,
@@ -43,6 +43,7 @@ pub(crate) enum DeliveryLane {
     All,
 }
 
+#[derive(Clone)]
 pub(crate) struct Job {
     pub owner: String,
     pub identity: String,

@@ -75,7 +75,7 @@ impl Store {
                     .fetch_one(&mut *tx)
                     .await?;
             if original != observation.0.request
-                || original.scope != self.policy.scope.provider
+                || original.scope != self.journal_provider
                 || bound_round != i64::from(round) - 1
                 || binding.grant_id() != grant
                 || binding.member() != member
@@ -225,7 +225,7 @@ impl Store {
         .await?
         {
             let doc = load_quote(&mut tx, old.parse()?, &self.policy.scope.owner).await?;
-            if doc.scope != self.policy.scope.provider {
+            if doc.scope != self.journal_provider {
                 bail!("probe provider scope changed");
             }
             tx.commit().await?;
@@ -251,7 +251,7 @@ impl Store {
         let doc = QuoteDocument {
             id: Uuid::new_v4(),
             invoice_id: id,
-            scope: self.policy.scope.provider.clone(),
+            scope: self.journal_provider.clone(),
             encoded: invoice.encoded().into(),
             payment_hash: invoice.payment_hash().into(),
             description_hash: invoice.description_hash().into(),
@@ -473,7 +473,7 @@ impl Store {
             || intent.grant_id() != grant
             || intent.member() != member
             || doc != observation.0.request
-            || doc.scope != self.policy.scope.provider
+            || doc.scope != self.journal_provider
             || probe_round != row.try_get::<i64, _>("round")?
             || observation.0.quote_id.to_string()
                 != row.try_get::<String, _>("provider_quote_id")?
@@ -603,7 +603,7 @@ impl Store {
         write_lock(&mut tx).await?;
         let doc = load_quote(&mut tx, duplicate.request.id, &self.policy.scope.owner).await?;
         if doc != duplicate.request
-            || doc.scope != self.policy.scope.provider
+            || doc.scope != self.journal_provider
             || duplicate.quote_id.is_nil()
             || now < doc.created_at
         {

@@ -287,7 +287,7 @@ impl Store {
         let scope = if paid.is_some() {
             Header::cashu_scope(&reservation)
         } else {
-            self.policy.scope.provider.clone()
+            self.journal_provider.clone()
         };
         let mut header = Header {
             reservation,

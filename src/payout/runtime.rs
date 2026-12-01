@@ -24,6 +24,8 @@ pub struct Config {
     pub enabled: bool,
     #[serde(default)]
     pub funding_source: crate::reward_funding::RewardFundingSource,
+    /// SHA-256 of the original scope_json bytes from this existing journal.
+    pub retained_journal_binding_sha256: Option<String>,
     pub cashu_payout_socket: Option<PathBuf>,
     pub operator_address: Option<String>,
     pub operator_p2pk: Option<super::operator::DirectWallet>,
@@ -43,6 +45,7 @@ impl Config {
         self.validate()?;
         ipc::protected_config(path)?;
         if self.enabled
+            || self.retained_journal_binding_sha256.is_some()
             || self.policy.execution_enabled
             || self.policy.member_percent_ceiling != 0
             || self.policy.max_sats_per_feed != 0
@@ -81,6 +84,7 @@ impl Config {
         ipc::protected_config(path)?;
         ipc::private_state(&self.state_dir)?;
         if !writers_stopped
+            || self.retained_journal_binding_sha256.is_some()
             || self.enabled
             || *self != Config::load(path)?
             || [self.intake_uid, self.signer_uid, self.policy.scope.core_uid].contains(&ipc::uid()?)
@@ -117,6 +121,15 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         self.policy.validate()?;
+        if let Some(digest) = &self.retained_journal_binding_sha256 {
+            let scope = &self.policy.scope.provider;
+            if self.funding_source.is_strike()
+                || scope.environment != "retained-cashu"
+                || scope.credential_fingerprint != *digest
+            {
+                bail!("retained payout journal binding requires a matching Cashu configuration");
+            }
+        }
         if self.funding_source.is_strike()
             && self.policy.scope.provider.environment != "strike-production"
         {
@@ -186,7 +199,12 @@ impl Config {
             "sqlite://{}",
             db.to_str().context("state path must be UTF-8")?
         );
-        let store = Store::connect_existing_recovery(&url, self.policy.clone()).await?;
+        let store = match self.retained_journal_binding_sha256.as_deref() {
+            Some(digest) => {
+                Store::connect_retained_binding(&url, self.policy.clone(), digest).await?
+            }
+            None => Store::connect_existing_recovery(&url, self.policy.clone()).await?,
+        };
         Ok((
             store,
             Core::new(self.core_socket.clone(), self.policy.scope.core_uid)?,
@@ -211,14 +229,16 @@ impl Config {
         }
         let singleton = ipc::singleton("cyberherd-payout", &self.state_dir)?;
         let db = self.state_dir.join("payout.db");
-        let store = Store::connect(
-            &format!(
-                "sqlite://{}",
-                db.to_str().context("state path must be UTF-8")?
-            ),
-            self.policy.clone(),
-        )
-        .await?;
+        let url = format!(
+            "sqlite://{}",
+            db.to_str().context("state path must be UTF-8")?
+        );
+        let store = match self.retained_journal_binding_sha256.as_deref() {
+            Some(digest) => {
+                Store::connect_retained_binding(&url, self.policy.clone(), digest).await?
+            }
+            None => Store::connect(&url, self.policy.clone()).await?,
+        };
         store.initialize_intake(self.intake_uid).await?;
         // Both loops use the same FIFO and the payout role's one/second core
         // quota. Separate clients let synchronized retries exhaust admission.

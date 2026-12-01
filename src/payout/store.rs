@@ -110,6 +110,7 @@ pub struct Grant {
 pub struct Store {
     pool: SqlitePool,
     policy: Policy,
+    journal_provider: ProviderScope,
 }
 
 impl Store {
@@ -156,6 +157,47 @@ impl Store {
         pool.close().await;
         result
     }
+    /// Open a current journal through its exact retained binding. New Cashu
+    /// work uses the configured scope, while historical records keep theirs.
+    #[cfg(unix)]
+    pub(crate) async fn connect_retained_binding(
+        database_url: &str,
+        policy: Policy,
+        binding_sha256: &str,
+    ) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+
+        policy.validate()?;
+        if policy.scope.provider.environment != "retained-cashu"
+            || policy.scope.provider.credential_fingerprint != binding_sha256
+        {
+            bail!("retained journal binding requires a matching Cashu scope");
+        }
+        super::cost_recovery::existing_private_database(database_url)?;
+        let pool = crate::sqlite::connect_existing_durable(database_url, 5).await?;
+        crate::sqlite::require_current_schema(&pool, &MIGRATOR).await?;
+        let stored: String =
+            sqlx::query_scalar("SELECT scope_json FROM payout_binding WHERE singleton=1")
+                .fetch_one(&pool)
+                .await?;
+        if hex::encode(Sha256::digest(stored.as_bytes())) != binding_sha256 {
+            bail!("retained payout journal binding differs");
+        }
+        let original: Scope = serde_json::from_str(&stored)?;
+        original.validate()?;
+        if original.core_uid != policy.scope.core_uid
+            || original.epoch != policy.scope.epoch
+            || original.owner != policy.scope.owner
+        {
+            bail!("retained journal binding has a different core identity");
+        }
+        Ok(Self {
+            pool,
+            policy,
+            journal_provider: original.provider,
+        })
+    }
+
     pub async fn connect(database_url: &str, policy: Policy) -> Result<Self> {
         policy.validate()?;
         let pool = crate::sqlite::connect_durable(database_url, 5).await?;
@@ -229,7 +271,11 @@ impl Store {
         if saved != scope {
             bail!("payout database scope changed; explicit recovery required");
         }
-        Ok(Self { pool, policy })
+        Ok(Self {
+            pool,
+            journal_provider: policy.scope.provider.clone(),
+            policy,
+        })
     }
 
     pub async fn grant(&self, id: Uuid) -> Result<Option<Grant>> {
@@ -605,6 +651,66 @@ mod offline_fee_migration_tests {
             execution_enabled: false,
         }
     }
+    #[tokio::test]
+    async fn neutral_live_scope_preserves_the_original_journal_binding() {
+        use sha2::{Digest, Sha256};
+
+        let root = tempfile::TempDir::new().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.path().join("payout.db");
+        let url = format!("sqlite://{}", path.display());
+        let old = policy();
+        let encoded = serde_json::to_string(&old.scope).unwrap();
+        let digest = hex::encode(Sha256::digest(encoded.as_bytes()));
+        let mut active = old.clone();
+        active.scope.provider = ProviderScope {
+            environment: "retained-cashu".into(),
+            account_id: active.scope.epoch,
+            credential_fingerprint: digest.clone(),
+        };
+        assert!(
+            Store::connect_retained_binding(&url, active.clone(), &digest)
+                .await
+                .is_err()
+        );
+        assert!(!path.exists());
+
+        let original = Store::connect(&url, old.clone()).await.unwrap();
+        original.initialize_intake(10002).await.unwrap();
+        original.close_after_initialization().await;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut wrong = active.clone();
+        wrong.scope.provider.credential_fingerprint = "bb".repeat(32);
+        assert!(
+            Store::connect_retained_binding(&url, wrong, &"bb".repeat(32))
+                .await
+                .is_err()
+        );
+        let mut wrong = active.clone();
+        wrong.scope.core_uid += 1;
+        assert!(
+            Store::connect_retained_binding(&url, wrong, &digest)
+                .await
+                .is_err()
+        );
+
+        let migrated = Store::connect_retained_binding(&url, active.clone(), &digest)
+            .await
+            .unwrap();
+        assert_eq!(migrated.policy, active);
+        assert_eq!(migrated.journal_provider, old.scope.provider);
+        migrated.initialize_intake(10002).await.unwrap();
+        let retained: String =
+            sqlx::query_scalar("SELECT scope_json FROM payout_binding WHERE singleton=1")
+                .fetch_one(&migrated.pool)
+                .await
+                .unwrap();
+        assert_eq!(retained, encoded);
+        migrated.close_after_initialization().await;
+        Store::connect_existing_recovery(&url, old).await.unwrap();
+    }
+
     #[tokio::test]
     async fn offline_fee_migration_refuses_authority_and_never_creates_missing_journal() {
         let root = tempfile::TempDir::new().unwrap();

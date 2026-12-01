@@ -1,19 +1,13 @@
 //! Reconcile claimed HOME project quotes against core-owned invoice terms.
 use super::LedgerStore;
-use crate::{config::BreezCollectorConfig, domain::payment::SettledPayment};
+use crate::{
+    domain::payment::SettledPayment,
+    payment_backend::{ClaimPurpose, InvoiceBackend, InvoiceRequest},
+};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Duration;
-
-#[derive(Deserialize)]
-struct ClaimStatus {
-    request_id: String,
-    payment_hash: String,
-    amount_sat: u64,
-    proof_digest: Option<String>,
-}
 
 pub(super) async fn retain_claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -35,13 +29,12 @@ impl LedgerStore {
     /// Issue or recover the original project invoice for a reserved foreign-mint sweep.
     pub async fn issue_breez_treasury_invoice(
         &self,
-        collector: &BreezCollectorConfig,
+        collector: &dyn InvoiceBackend,
         registration: &crate::cashu::receipt_authority::ReceiptPolicy,
         policy: &crate::cashu::treasury::Policy,
         id: uuid::Uuid,
     ) -> Result<lightning_goats_cashu_receipt::treasury::Issued> {
         use lightning_goats_cashu_receipt::treasury::{Issued, hex_digest};
-        collector.validate()?;
         let intent = self
             .cashu_treasury_intent(id)
             .await?
@@ -79,20 +72,13 @@ impl LedgerStore {
         let invoice = if let Some(invoice) = existing {
             invoice
         } else {
-            #[derive(Deserialize)]
-            struct Reply {
-                invoice: String,
-            }
-            let request = json!({"treasury_id":id,"amount_sat":intent.deposit_sats,"description_hash":digest});
-            let reply: Reply = crate::private_ipc::request(
-                &collector.socket,
-                collector.peer_uid,
-                &request,
-                65536,
-                20,
-            )
-            .await?;
-            reply.invoice
+            collector
+                .issue(InvoiceRequest::Treasury {
+                    treasury_id: id,
+                    amount_sat: intent.deposit_sats,
+                    description_hash: &digest,
+                })
+                .await?
         };
         let parsed: lightning_invoice::Bolt11Invoice = invoice.parse()?;
         let payment_hash = parsed.payment_hash().to_string();
@@ -116,7 +102,7 @@ impl LedgerStore {
     }
 
     /// Reconcile one due project invoice against its original collector claim.
-    pub async fn poll_breez_claim(&self, collector: &BreezCollectorConfig) -> Result<bool> {
+    pub async fn poll_breez_claim(&self, collector: &dyn InvoiceBackend) -> Result<bool> {
         let row = sqlx::query(
             "UPDATE breez_project_invoices SET next_poll=unixepoch()+30
              WHERE id=(SELECT i.id FROM breez_project_invoices i
@@ -139,20 +125,7 @@ impl LedgerStore {
         let contact = terms["purpose"] == "contact_fee";
         let Some(hash) = hash else {
             if !contact {
-                #[derive(Deserialize)]
-                struct OriginalInvoice {
-                    request_id: String,
-                    invoice: String,
-                    payment_hash: String,
-                }
-                let reply: Option<OriginalInvoice> = crate::private_ipc::request(
-                    &collector.socket,
-                    collector.peer_uid,
-                    &json!({"feeder_invoice_lookup":id}),
-                    65536,
-                    20,
-                )
-                .await?;
+                let reply = collector.original_invoice(&id).await?;
                 if let Some(reply) = reply {
                     use sha2::{Digest, Sha256};
                     ensure!(
@@ -196,16 +169,14 @@ impl LedgerStore {
             return Ok(true);
         };
         let conversion = terms["purpose"] == "treasury_conversion";
-        let lookup = if conversion {
-            json!({"treasury_claim_status":id})
+        let purpose = if conversion {
+            ClaimPurpose::Treasury
         } else if contact {
-            json!({"contact_claim_status":id})
+            ClaimPurpose::Contact
         } else {
-            json!({"claim_status":id})
+            ClaimPurpose::Contribution
         };
-        let status: ClaimStatus =
-            crate::private_ipc::request(&collector.socket, collector.peer_uid, &lookup, 65536, 20)
-                .await?;
+        let status = collector.claim_status(&id, purpose).await?;
         ensure!(
             status.request_id == id
                 && status.payment_hash == hash
@@ -266,11 +237,11 @@ impl LedgerStore {
         Ok(true)
     }
 
-    pub async fn run_breez_claim_recovery(&self, collector: BreezCollectorConfig) -> Result<()> {
+    pub async fn run_breez_claim_recovery(&self, collector: &dyn InvoiceBackend) -> Result<()> {
         loop {
-            match self.poll_breez_claim(&collector).await {
+            match self.poll_breez_claim(collector).await {
                 Ok(true) => continue,
-                Err(_) => tracing::warn!("Breez claim reconciliation deferred"),
+                Err(_) => tracing::warn!("project mint claim reconciliation deferred"),
                 Ok(false) => {}
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -281,6 +252,7 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::BreezCollectorConfig;
     use uuid::Uuid;
 
     #[tokio::test]

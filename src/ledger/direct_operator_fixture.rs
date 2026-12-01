@@ -41,7 +41,7 @@ async fn direct_operator_worker_fixture() -> anyhow::Result<()> {
     let socket = root.join("collector.sock");
     assert!(
         ledger
-            .poll_breez_claim(&BreezCollectorConfig {
+            .poll_breez_claim(&crate::config::BreezCollectorConfig {
                 socket: socket.clone(),
                 peer_uid: uid
             })

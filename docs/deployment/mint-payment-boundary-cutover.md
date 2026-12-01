@@ -136,6 +136,15 @@ Keep the reviewed approval, original provider scope, and already retained
 results together. Journal replay and Cashu payment traffic use the ordinary
 build.
 
+### Project invoice backend
+
+On HOME, Lightning Address, zap and checkout invoice issuance, contact
+invoicing, treasury invoice issuance, and claim recovery share one
+`InvoiceBackend` instance. The deployed implementation uses the authenticated
+project collector socket. The applications retain responsibility for invoice
+terms, admission, settlement proof checks, and the durable ledger. Keep
+existing invoice bindings and claim digests when replacing an adapter.
+
 ### HOME private mint origin
 
 HOME runs the invoice and claim collector alongside the mint. The private

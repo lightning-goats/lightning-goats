@@ -650,7 +650,7 @@ async fn breez_callback_preserves_raw_zap_and_claim_recovery_queues_one_receipt(
     assert_eq!(f.provider.calls.load(Ordering::SeqCst), 0);
     assert_eq!(f.ledger.feed_credit_sats().await.unwrap(), 0);
     let ledger = f.ledger.clone();
-    let recovery = tokio::spawn(async move { ledger.run_breez_claim_recovery(collector).await });
+    let recovery = tokio::spawn(async move { ledger.run_breez_claim_recovery(&collector).await });
     let receipt = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(job) = f.ledger.reserve_zap_receipt().await.unwrap() {

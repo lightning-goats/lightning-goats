@@ -113,8 +113,7 @@ impl Store {
     pub(crate) async fn freeze_cashu_outcomes(
         &self,
         grant: Uuid,
-        socket: &std::path::Path,
-        collector_uid: u32,
+        backend: &dyn crate::payout::backend::PayoutBackend,
     ) -> Result<bool> {
         let rows = sqlx::query(
             "SELECT e.terms_hash,e.amount_sat,e.fee_sat,r.member,r.gross_sats,
@@ -145,16 +144,11 @@ impl Store {
             }
             if row.try_get::<Option<String>, _>("reason")?.is_some() {
                 let member: String = row.try_get("member")?;
-                let receipt: Option<i64> = crate::private_ipc::request(
-                    socket,
-                    collector_uid,
-                    &serde_json::json!({
-                    "reclaim_receipt":row.try_get::<String,_>("request_id")?,
-                    "plan":row.try_get::<String,_>("plan_hash")?,"member":member}),
-                    65536,
-                    20,
-                )
-                .await?;
+                let request_id: String = row.try_get("request_id")?;
+                let plan_hash: String = row.try_get("plan_hash")?;
+                let receipt = backend
+                    .reclaim_receipt(&request_id, &plan_hash, &member)
+                    .await?;
                 if receipt != Some(row.try_get("gross_sats")?) {
                     return Ok(false);
                 }
@@ -171,8 +165,7 @@ impl Store {
             let fee_limit = u64::try_from(row.try_get::<i64, _>("gross_sats")?)?
                 .checked_sub(invoice.amount_sats())
                 .context("invoice exceeds member allocation")?;
-            let receipt =
-                crate::payout::cashu::lookup(socket, collector_uid, &invoice, fee_limit).await?;
+            let receipt = backend.lookup(&invoice, fee_limit).await?;
             let Some(fee_sats) =
                 receipt.verified_fee(invoice.payment_hash(), invoice.amount_sats(), fee_limit)?
             else {

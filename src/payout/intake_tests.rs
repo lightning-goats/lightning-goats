@@ -201,7 +201,15 @@ async fn admitted_plan_recovers_lost_intake_checkpoint_without_core_or_new_provi
         }
     });
     for _ in 0..2 {
-        assert!(restarted.reconcile_operator(2, &socket, uid).await.unwrap());
+        assert!(
+            restarted
+                .reconcile_operator(
+                    2,
+                    &crate::payout::backend::ProjectCustody::new(socket.clone(), uid)
+                )
+                .await
+                .unwrap()
+        );
     }
     collector.await.unwrap();
     for _ in 0..2 {

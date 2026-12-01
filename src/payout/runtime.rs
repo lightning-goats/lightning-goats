@@ -223,7 +223,10 @@ impl Config {
             .with_request_spacing(Duration::from_secs(1));
         let worker = CashuWorker {
             reclaim_failed: self.operator_p2pk.is_some(),
-            collector_socket: self.cashu_payout_socket.clone(),
+            backend: self.cashu_payout_socket.clone().map(|socket| {
+                std::sync::Arc::new(super::backend::ProjectCustody::new(socket, 0))
+                    as std::sync::Arc<dyn super::backend::PayoutBackend>
+            }),
             store: store.clone(),
             core: core.clone(),
             signer: Signer::new(self.signer_socket.clone(), self.signer_uid)?,
@@ -301,10 +304,9 @@ impl Intake {
 
     pub(crate) async fn operator_tick(
         &self,
-        socket: &Path,
+        backend: &dyn super::backend::PayoutBackend,
         address: Option<&str>,
         direct: Option<&super::operator::DirectWallet>,
-        collector_uid: u32,
     ) -> Result<()> {
         let Some(sequence) = self.store.next_operator_allocation().await? else {
             return Ok(());
@@ -328,12 +330,7 @@ impl Intake {
         else {
             return Ok(());
         };
-        if method == "lightning"
-            && self
-                .store
-                .reconcile_operator(sequence, socket, collector_uid)
-                .await?
-        {
+        if method == "lightning" && self.store.reconcile_operator(sequence, backend).await? {
             return Ok(());
         }
         if !enabled {
@@ -358,10 +355,8 @@ impl Intake {
                 fee_limit,
             };
             self.store.begin_direct_attempt(sequence).await?;
-            let status = self
-                .core
-                .submit_direct_operator(&terms, socket, collector_uid)
-                .await?;
+            self.core.authorize_direct_operator(&terms).await?;
+            let status = backend.operator_ecash(&terms).await?;
             return self
                 .store
                 .record_direct_status(sequence, &terms, status)
@@ -376,7 +371,8 @@ impl Intake {
             if terms.address != address {
                 bail!("operator destination changed after invoice binding");
             }
-            let result = self.core.submit_operator(&terms, socket).await?;
+            self.core.authorize_operator_execution(&terms).await?;
+            let result = backend.operator_lightning(&terms).await?;
             if matches!(result, super::cashu::CollectorResult::Paid { .. }) {
                 self.store
                     .settle_operator_invoice(sequence, &result)
@@ -399,9 +395,9 @@ impl Intake {
                 net,
             )
             .await?;
-            let fee =
-                super::cashu::payout_fee(socket, 0, &invoice, allocation.request_id, gross, &lots)
-                    .await?;
+            let fee = backend
+                .fee(&invoice, allocation.request_id, gross, &lots)
+                .await?;
             let available = gross.saturating_sub(fee);
             if net <= available {
                 self.store
@@ -482,7 +478,7 @@ impl Runtime {
         let mut tasks = tokio::task::JoinSet::new();
         let intake = std::sync::Arc::new(self.intake);
         let intake_seconds = self.config.intake_poll_seconds;
-        if let Some(socket) = self.config.cashu_payout_socket.clone() {
+        if let Some(backend) = self.worker.backend.clone() {
             let operator = intake.clone();
             let address = self.config.operator_address.clone();
             let direct = self.config.operator_p2pk.clone();
@@ -492,7 +488,7 @@ impl Runtime {
                 loop {
                     ticks.tick().await;
                     if operator
-                        .operator_tick(&socket, address.as_deref(), direct.as_ref(), 0)
+                        .operator_tick(backend.as_ref(), address.as_deref(), direct.as_ref())
                         .await
                         .is_err()
                     {

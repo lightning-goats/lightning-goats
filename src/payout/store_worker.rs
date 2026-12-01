@@ -474,8 +474,7 @@ impl Store {
     pub(crate) async fn reconcile_operator(
         &self,
         sequence: i64,
-        socket: &std::path::Path,
-        collector_uid: u32,
+        backend: &dyn crate::payout::backend::PayoutBackend,
     ) -> Result<bool> {
         let saved: Option<(String, String)> = sqlx::query_as(
             "SELECT r.request_id,i.invoice FROM payout_operator_invoices i
@@ -485,14 +484,7 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         if let Some((feed, invoice)) = saved {
-            let result: super::super::cashu::CollectorResult = crate::private_ipc::request(
-                socket,
-                collector_uid,
-                &serde_json::json!({"reconcile_operator":feed,"invoice":invoice}),
-                65536,
-                30,
-            )
-            .await?;
+            let result = backend.operator_status(&feed, &invoice).await?;
             if matches!(result, super::super::cashu::CollectorResult::Paid { .. }) {
                 self.settle_operator_invoice(sequence, &result).await?;
             }

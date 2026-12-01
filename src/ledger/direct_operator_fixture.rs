@@ -149,7 +149,11 @@ async fn direct_operator_worker_fixture() -> anyhow::Result<()> {
     let mut disabled = policy.clone();
     disabled.execution_enabled = false;
     intake(Store::connect(&url, disabled).await?)?
-        .operator_tick(&socket, None, Some(&wallet), uid)
+        .operator_tick(
+            &crate::payout::backend::ProjectCustody::new(socket.clone(), uid),
+            None,
+            Some(&wallet),
+        )
         .await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM payout_operator_methods")
@@ -159,14 +163,22 @@ async fn direct_operator_worker_fixture() -> anyhow::Result<()> {
     );
     assert!(
         intake(store)?
-            .operator_tick(&socket, None, Some(&wallet), uid)
+            .operator_tick(
+                &crate::payout::backend::ProjectCustody::new(socket.clone(), uid),
+                None,
+                Some(&wallet)
+            )
             .await
             .is_err()
     );
     // The mint accepted the swap and the fixture discarded its response. Restart with legacy config.
     let worker = intake(Store::connect(&url, policy.clone()).await?)?;
     worker
-        .operator_tick(&socket, Some("sat@lightning-goats.com"), None, uid)
+        .operator_tick(
+            &crate::payout::backend::ProjectCustody::new(socket.clone(), uid),
+            Some("sat@lightning-goats.com"),
+            None,
+        )
         .await?;
     let result: (String, i64, i64) =
         sqlx::query_as("SELECT state,amount_sat,fee_sat FROM payout_operator_ecash_status")
@@ -200,13 +212,15 @@ async fn direct_operator_worker_fixture() -> anyhow::Result<()> {
             }
             let w = CashuWorker {
                 reclaim_failed: false,
-                collector_socket: Some(socket.clone()),
+                backend: Some(std::sync::Arc::new(
+                    crate::payout::backend::ProjectCustody::new(socket.clone(), uid),
+                )),
                 store: Store::connect(&url, policy.clone()).await?,
                 core: core.clone(),
                 signer: Signer::new(root.join("unused"), uid)?,
                 plans: Plans::new(root.join("unused"), uid, owner.clone())?,
             };
-            match w.tick_with_collector_uid(uid).await {
+            match w.tick().await {
                 Ok(Step::Observed) => ready += 1,
                 Err(_) => lost += 1,
                 result => anyhow::bail!("unexpected member worker step {result:?}"),

@@ -1954,6 +1954,68 @@ async fn public_targets_distinguish_unknown_from_fresh_empty_and_do_not_reuse_fa
 }
 
 #[tokio::test]
+async fn acknowledged_notes_do_not_consume_admission_capacity() {
+    let f = Fixture::new().await;
+    let store = f.store.clone().with_stream_chat(false);
+    let now = calendar::now().unwrap();
+    let relays = [
+        "wss://relay.damus.io/".into(),
+        "wss://relay.artx.market/".into(),
+    ];
+    let db = SqlitePool::connect(&f.url).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2048)
+         INSERT INTO delivery_messages(owner,identity,source_seq,document_json,relays_json,created_at)
+         SELECT ?, 'old-note-'||i, 100000+i, '{}', ?, ? FROM n",
+    )
+    .bind(&f.owner)
+    .bind(serde_json::to_string(&relays).unwrap())
+    .bind(now - 7200)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    for statement in [
+        "INSERT INTO delivery_destinations(owner,identity,destination,target_json)
+         SELECT owner,identity,'broadcast:note','{}' FROM delivery_messages",
+        "INSERT INTO delivery_unsigned(owner,identity,destination,document_json)
+         SELECT owner,identity,destination,'{}' FROM delivery_destinations",
+        "INSERT INTO delivery_signed(owner,identity,destination,event_id,event_json)
+         SELECT owner,identity,destination,identity,'{}' FROM delivery_unsigned",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    f.apply("note-after-full-backlog", 34).await;
+    let error = store
+        .queue_next_delivery(&f.owner, &relays, now)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("backlog is full"));
+
+    let receipts = sqlx::query(
+        "INSERT INTO delivery_receipts(owner,identity,destination,relay,acknowledged_at)
+         SELECT owner,identity,destination,'wss://relay.damus.io/',? FROM delivery_signed",
+    )
+    .bind(now - 7199)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(receipts.rows_affected(), 2048);
+    assert!(
+        store
+            .queue_next_delivery(&f.owner, &relays, now)
+            .await
+            .unwrap()
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM delivery_receipts")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(count, 2048);
+}
+
+#[tokio::test]
 async fn retry_for_first_note_ack_runs_before_due_fanout_of_an_older_note() {
     let f = Fixture::new().await;
     let store = f.store.clone().with_stream_chat(false);

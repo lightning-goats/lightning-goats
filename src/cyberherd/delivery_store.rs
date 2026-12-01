@@ -170,8 +170,36 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             if !exists {
-                let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM delivery_messages m LEFT JOIN delivery_overlay o ON o.owner=m.owner AND o.identity=m.identity WHERE m.owner=? AND ((o.identity IS NOT NULL AND o.event_seq IS NULL) OR EXISTS(SELECT 1 FROM delivery_destinations d WHERE d.owner=m.owner AND d.identity=m.identity AND (SELECT COUNT(*) FROM delivery_receipts r WHERE r.owner=d.owner AND r.identity=d.identity AND r.destination=d.destination)<json_array_length(m.relays_json)))")
-                    .bind(owner).fetch_one(&mut *tx).await?;
+                // Optional relay fan-out cannot consume capacity for first delivery.
+                // Pending overlays and enabled stream chat still need their own delivery.
+                let pending: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM (
+                        SELECT 1 FROM delivery_messages m
+                        LEFT JOIN delivery_overlay o USING(owner,identity)
+                        WHERE m.owner=? AND (
+                            (o.identity IS NOT NULL AND o.event_seq IS NULL) OR EXISTS (
+                                SELECT 1 FROM delivery_destinations d
+                                WHERE d.owner=m.owner AND d.identity=m.identity
+                                AND (? OR d.destination NOT LIKE 'stream:%')
+                                AND (SELECT COUNT(*) FROM delivery_receipts r
+                                     WHERE r.owner=d.owner AND r.identity=d.identity
+                                     AND r.destination=d.destination)<json_array_length(m.relays_json)
+                                AND (d.destination LIKE 'stream:%' OR NOT EXISTS (
+                                    SELECT 1 FROM delivery_receipts r
+                                    WHERE r.owner=d.owner AND r.identity=d.identity
+                                    AND r.destination=d.destination
+                                    AND r.relay NOT GLOB 'wss://sendit.nosflare.com/*'
+                                    AND r.relay NOT GLOB 'wss://sendit.nosflare.com:*'
+                                ))
+                            )
+                        )
+                        LIMIT 2048
+                    )",
+                )
+                .bind(owner)
+                .bind(self.stream_chat)
+                .fetch_one(&mut *tx)
+                .await?;
                 if pending >= 2048 {
                     bail!("member presentation backlog is full");
                 }

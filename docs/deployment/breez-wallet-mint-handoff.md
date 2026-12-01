@@ -1,6 +1,10 @@
 # Breez reserve and Cashu mint deployment
 
-This handoff covers stages 1 and 2 of the [wallet and mint plan](../planning/breez-spark-wallet-and-mint.md). HOME owns the reserve, issuer, and private WireGuard origin at `10.8.0.6`. The VPS agent owns public ingress at **`https://mint.lightning-goats.com`**. Strike remains the Lightning Goats payment path under the production HOLD.
+This handoff records initial deployment and the later HOME payment boundary.
+HOME runs the Lightning Goats application, Cashu mint and Lightning reserve.
+The VPS routes public requests to HOME. The mint uses the Breez Spark reserve
+as its Lightning backend. Current payment routing and historical reconciliation
+are recorded in the [mint payment boundary](mint-payment-boundary-cutover.md).
 
 ## Source and service identities
 

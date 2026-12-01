@@ -10,46 +10,35 @@ receive-only daemon and paid state.
 Keep production changes separate from isolated implementation and preserve
 the uploaded OBS artwork.
 
-## Current payment scope — operator decision, 2026-11-19
+## Current payment scope — operator decision, 2026-12-01
 
-Strike-backed Lightning and Cashu are live. Read the
-[delivery roadmap](docs/planning/delivery-roadmap.md) first. Preserve the
-[shared payment and feeder boundary](docs/architecture/phase1-strike-architecture.md#future-payment-sources)
-so future sources can contribute verified credit under their own receipt policy.
+Use `origin/main` as the authoritative source. Follow the
+[HOME cutover inventory](docs/deployment/home-stateful-cutover.md) and
+[mint payment boundary](docs/deployment/mint-payment-boundary-cutover.md).
+The Lightning Goats application runs on HOME. The VPS serves the edge.
 
-## Lightning pilot and first deliverable
+Lightning Address invoices, Lightning checkout and zaps use the project Cashu
+mint. Cashu contribution and payout processing uses the project custody
+workers. Application code uses wallet interfaces. The mint reserve adapter
+holds the Lightning backend credential under its separate service identity.
 
-Use [parallel-live-pilot.md](docs/deployment/parallel-live-pilot.md) and the
-[execution plan](docs/planning/phase1-execution-plan.md). Start with
-`herd@feeder.lightning-goats.com` on the new VPS while preserving the old system.
-The operator selects manual real payment amounts/duration, observes feeding, and
-chooses when to move established public addresses, DNS and Nostr profile metadata.
-
-The 2026-09-14 practical pilot policy still supersedes old blanket production HOLD,
-sandbox-first, all-issues-closed and full-matrix-before-first-payment language.
-Do not reinstate those gates or ignore a concrete unresolved correctness defect.
-Block the affected unsafe path, not unrelated progress. No two-payment/220-sat/
-30-minute quota was adopted. Mode alone does not distinguish fake from real funds.
-
-Minimal includes the existing payment/feed messages and usable OBS progress,
-not just invoice creation. Information/weather remain overlay-only. Complete the
-necessary public site and browser-source integration. Under #106, nginx, the
-compatible ModSecurity v3 connector and CRS must pass legitimate current routes
-and reject malicious traffic while retaining daemon verification.
+Keep the current payment, feeder and Nostr controls in force. Retain historical
+payment evidence and the original reconciliation release and identifiers.
+The [parallel live pilot](docs/deployment/parallel-live-pilot.md) records the
+earlier topology and acceptance evidence.
 
 ## Ownership and reference order
 
-Current dated delivery roadmap takes precedence over older scope/launch-order
-instructions. Then read the [docs index](docs/README.md), execution plan, selected
-source and relevant issue. #6 tracks Lightning migration; #15 actual acceptance;
-#16 cutover; #106 WAF. #17 is agent coordination.
+Use the current HOME cutover inventory and mint payment boundary with the
+[docs index](docs/README.md). See #6 for the Lightning migration, #15 for
+acceptance, #16 for cutover, and #106 for WAF.
 
-- HOME owns the existing physical owner, gateway, project OpenHAB credential,
-  local weather and home containment. Reference:
-  [home gateway handoff](docs/deployment/home-gateway-agent-handoff.md).
-- VPS owns the payment daemon, Strike, nginx/TLS/WAF, Nostr/overlay/public site and
-  VPS networking. Reference:
-  [VPS handoff](docs/deployment/new-vps-remediation-handoff.md).
+- HOME owns the receive daemon, wallet, mint, reserve, collector, payout, Nostr
+  and overlay workers. It also owns the physical feeder, gateway, dedicated
+  OpenHAB credential, weather and HOME containment.
+- The VPS handles public TLS, nginx/WAF, static site delivery and WireGuard edge
+  proxying to explicitly approved HOME routes. Keep custody, payment daemons,
+  databases, and signer clients on HOME.
 - Lead does bounded repository implementation/review/integration that advances the
   active milestone. Coordinate shared paths before editing; preserve branches,
   uncommitted work and independent review. Comments are not locks or authenticated
@@ -63,10 +52,11 @@ source integration is not deployed acceptance.
 
 ## Security, accounting and physical invariants
 
-- Retain receive-only Strike authority and signed BOLT11 network/amount/expiry/
-  metadata verification. No withdrawal authority, OpenHAB token or Nostr private
-  key in the public daemon. A webhook is a notification; authoritative provider
-  reads precede atomic settlement, feed credit and the public payment event.
+- Verify signed BOLT11 network, amount, expiry and the exact committed description.
+  Match settlement and independently verified mint claim evidence to the original
+  invoice before recording atomic settlement, feed credit and the payment event.
+  Keep spending credentials, the OpenHAB token and Nostr private keys outside
+  the public receiver.
 - Preserve source-ID/payment-hash conflicts, sat-aligned BTC amounts and paid-goat
   attribution. Progress uses durable `feed_credit_sats`, not a wallet balance,
   polling callback totals or Nostr counts. Sweeps must not change feed credit.
@@ -77,9 +67,9 @@ source integration is not deployed acceptance.
 - Old and new dispatchers must share that owner or only one dispatch path may be
   enabled. Quiet traffic is not mutual exclusion. Preserve the old site/payments
   and all new paid state; resolve uncertain physical delivery before switching.
-- OpenHAB credentials stay HOME. VPS access reaches only the narrow authenticated
-  gateway, never generic OpenHAB, weather port 5000, database, wallet RPC or other
-  LAN services. Preserve independently recoverable administration.
+- OpenHAB credentials stay HOME. Restrict VPS access to the approved narrow
+  HOME ingress paths. Preserve independently recoverable administration and
+  keep OpenHAB, the reserve sockets and databases private.
 - `shadow` blocks new feeds and public Nostr; `canary` permits feeds without public
   Nostr; `active` permits both. Verify the actual owner target and accumulated
   credit before activating. These modes do not establish payment/host authorization.
@@ -88,20 +78,17 @@ source integration is not deployed acceptance.
   observation-time freshness. Presentation failure never rewinds accounting.
   BTC/Lightning amounts display sats only. Keep private addresses, transaction IDs,
   wallet data and capabilities out of broadcasts.
-- WAF passage never authenticates a payment. Preserve exact Strike body/signature,
-  prompt durable acknowledgement, HTTP/resource limits and application WebSocket
-  validation. Use route-specific tested exclusions, not a whole payment-API bypass.
-  Protect access/audit/error logs as well as application logs.
+- App authentication and settlement checks remain authoritative behind the WAF.
+  Preserve HTTP and resource limits, application WebSocket validation and
+  tested route exclusions. Protect access, audit, error and application logs.
 - Services run non-admin with protected installed code/config/secrets. No tokens,
   keys or private host inventory in commits, comments, logs or evidence bundles.
-- The old hub keeps `10.8.0.1`; the new VPS has a distinct key/address. Do not move
-  DNS, existing WireGuard clients/profile metadata or retire the old VPS silently.
-  A hub migration is not required to run the pilot.
+- Keep DNS, WireGuard, profile metadata and edge routing changes under operator
+  control. Inventory the actual peers before touching network configuration.
 
 Retain the required configured users `herd`, `dexter`, `rowan`, `cosmo`, `newton`,
-`nova`, all with `credit_pool=herd`. Restrict pilot edge exposure rather than invent
-an address-registry refactor. LNbits/CLN/CLNRest/clnaddress are not new-runtime
-requirements.
+`nova`, all with `credit_pool=herd`. The application allowlist remains
+authoritative before mint contact.
 
 ## Verification and deployment discipline
 
@@ -115,6 +102,7 @@ cargo test --locked --all-features
 ```
 
 Use applicable Security/Deployment and focused tests on the exact selected source.
+Use hosted CI for builds and tests that could put memory or swap pressure on HOME.
 Retain failures, detect skipped tests/pipeline errors, and never claim mock or
 source-only results prove a live host. Follow the
 [risk-tiered matrix](docs/testing/phase1-verification-matrix.md) without adding

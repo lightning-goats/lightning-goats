@@ -63,7 +63,7 @@ impl Config {
         &self,
         receipts: &receipt_server::Config,
         ledger: LedgerStore,
-        collector: Option<&crate::config::BreezCollectorConfig>,
+        collector: Arc<dyn crate::payment_backend::InvoiceBackend>,
     ) -> Result<Option<Worker>> {
         self.validate(Some(receipts), None)?;
         if !(self.controls.plan
@@ -84,11 +84,7 @@ impl Config {
         let client = Client::new(self.socket.clone(), registration.clone(), deadline, 1)?;
         Ok(Some(Worker::new(
             ledger,
-            collector
-                .ok_or_else(|| {
-                    anyhow::anyhow!("treasury conversion requires project mint invoicing")
-                })?
-                .clone(),
+            collector,
             registration,
             Arc::new(self.policy.clone()),
             client,

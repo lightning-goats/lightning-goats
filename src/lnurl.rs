@@ -13,6 +13,8 @@ use crate::{
     ledger::LedgerStore,
 };
 
+use crate::payment_backend::{ContributionInvoice, InvoiceBackend, InvoiceRequest};
+
 const PAY_REQUEST_TAG: &str = "payRequest";
 
 #[derive(Clone)]
@@ -20,7 +22,7 @@ pub struct LnurlService {
     public_base_url: Url,
     invoice_expiry_seconds: u64,
     addresses: Arc<HashMap<String, RegisteredAddress>>,
-    collector: crate::config::BreezCollectorConfig,
+    invoices: Arc<dyn InvoiceBackend>,
     ledger: LedgerStore,
     zap: Option<Arc<ZapConfig>>,
 }
@@ -113,7 +115,16 @@ impl LnurlService {
         configured_addresses: &[LightningAddressConfig],
         ledger: LedgerStore,
     ) -> Result<Self> {
-        let collector = config.project_collector()?.clone();
+        let backend = Arc::new(config.project_collector()?.clone());
+        Self::with_invoice_backend(config, configured_addresses, ledger, backend)
+    }
+
+    pub fn with_invoice_backend(
+        config: &LnurlConfig,
+        configured_addresses: &[LightningAddressConfig],
+        ledger: LedgerStore,
+        invoices: Arc<dyn InvoiceBackend>,
+    ) -> Result<Self> {
         let public_base_url =
             Url::parse(&config.public_base_url).context("invalid LNURL public base URL")?;
         let host = public_base_url
@@ -177,10 +188,14 @@ impl LnurlService {
             public_base_url,
             invoice_expiry_seconds: config.invoice_expiry_seconds,
             addresses: Arc::new(addresses),
-            collector,
+            invoices,
             ledger,
             zap: config.zap.clone().map(Arc::new),
         })
+    }
+
+    pub fn invoice_backend(&self) -> Arc<dyn InvoiceBackend> {
+        self.invoices.clone()
     }
 
     pub fn discovery(&self, user: &str) -> Result<LnurlPayRequest, LnurlServiceError> {
@@ -285,19 +300,22 @@ impl LnurlService {
             .map_err(LnurlServiceError::Provider)?
             .ok_or(LnurlServiceError::Busy)?;
         let result: Result<LnurlPayCallbackResponse> = async {
-            let payload = json!({"request_id": id, "amount_sat": amount_msat / 1000,
-                    "user": address.user, "credit_pool": address.credit_pool,
-                    "description": description, "zap": zap.is_some()});
-            let mut intent = payload.clone();
+            let request = ContributionInvoice {
+                request_id: id,
+                amount_sat: amount_msat / 1000,
+                user: &address.user,
+                credit_pool: &address.credit_pool,
+                description,
+                zap: zap.is_some(),
+            };
+            let mut intent = serde_json::to_value(&request)?;
             if let Some(zap) = zap.as_ref() {
                 intent["payee_pubkey"] = json!(zap.payee());
                 intent["receipt_pubkey"] = json!(zap.receipt_signer());
                 intent["description_hash"] = json!(zap.description_hash());
             }
             self.ledger.prepare_breez_invoice(id, &intent).await?;
-            let invoice = self
-                .project_invoice(&self.collector, id, &payload, None)
-                .await?;
+            let invoice = self.project_invoice(request, None).await?;
             Ok(LnurlPayCallbackResponse {
                 pr: invoice,
                 routes: Vec::new(),
@@ -327,34 +345,21 @@ impl LnurlService {
 
     async fn project_invoice(
         &self,
-        collector: &crate::config::BreezCollectorConfig,
-        id: uuid::Uuid,
-        payload: &serde_json::Value,
+        request: ContributionInvoice<'_>,
         existing: Option<String>,
     ) -> Result<String> {
-        #[derive(serde::Deserialize)]
-        struct Reply {
-            invoice: String,
-        }
-        let description = payload["description"]
-            .as_str()
-            .context("missing invoice description")?;
-        let amount_msat = payload["amount_sat"]
-            .as_u64()
-            .and_then(|s| s.checked_mul(1000))
+        let id = request.request_id;
+        let description = request.description;
+        let amount_msat = request
+            .amount_sat
+            .checked_mul(1000)
             .context("invalid invoice amount")?;
         let invoice = match existing {
             Some(invoice) => invoice,
             None => {
-                let reply: Reply = crate::private_ipc::request(
-                    &collector.socket,
-                    collector.peer_uid,
-                    payload,
-                    65536,
-                    20,
-                )
-                .await?;
-                reply.invoice
+                self.invoices
+                    .issue(InvoiceRequest::Contribution(request))
+                    .await?
             }
         };
         let parsed: lightning_invoice::Bolt11Invoice = invoice.parse()?;
@@ -449,6 +454,79 @@ mod tests {
             service.discovery("herd").unwrap().max_sendable,
             1_000_000_000
         );
+    }
+
+    struct FixtureInvoiceBackend;
+
+    impl InvoiceBackend for FixtureInvoiceBackend {
+        fn issue<'a>(
+            &'a self,
+            request: InvoiceRequest<'a>,
+        ) -> futures_util::future::BoxFuture<'a, Result<String>> {
+            Box::pin(async move {
+                let InvoiceRequest::Contribution(request) = request else {
+                    bail!("unexpected invoice request");
+                };
+                assert_eq!(request.user, "herd");
+                assert_eq!(request.credit_pool, "herd");
+                assert_eq!(request.amount_sat, 10);
+                assert!(!request.zap);
+                let description_hash = hex::encode(Sha256::digest(request.description));
+                let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+                Ok(crate::test_invoices::invoice_with_expiry(
+                    10_000,
+                    &description_hash,
+                    created,
+                    [42; 32],
+                    std::time::Duration::from_secs(900),
+                ))
+            })
+        }
+
+        fn original_invoice<'a>(
+            &'a self,
+            _request_id: &'a str,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<Option<crate::payment_backend::OriginalInvoice>>,
+        > {
+            Box::pin(async { bail!("unexpected lookup") })
+        }
+
+        fn claim_status<'a>(
+            &'a self,
+            _request_id: &'a str,
+            _purpose: crate::payment_backend::ClaimPurpose,
+        ) -> futures_util::future::BoxFuture<'a, Result<crate::payment_backend::ClaimStatus>>
+        {
+            Box::pin(async { bail!("unexpected claim status") })
+        }
+    }
+
+    #[tokio::test]
+    async fn callback_uses_injected_backend_and_retains_unpaid_state() {
+        let directory = TempDir::new().unwrap();
+        let ledger = LedgerStore::connect(&format!(
+            "sqlite://{}",
+            directory.path().join("injected.db").display()
+        ))
+        .await
+        .unwrap();
+        let service = LnurlService::with_invoice_backend(
+            &LnurlConfig {
+                public_base_url: "https://lightning-goats.com/".into(),
+                invoice_expiry_seconds: 900,
+                collector: None,
+                zap: None,
+            },
+            &[configured("herd")],
+            ledger.clone(),
+            Arc::new(FixtureInvoiceBackend),
+        )
+        .unwrap();
+        let response = service.callback("herd", 10_000).await.unwrap();
+        assert!(response.pr.starts_with("lnbc"));
+        assert_eq!(ledger.feed_credit_sats().await.unwrap(), 0);
     }
 
     #[tokio::test]

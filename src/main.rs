@@ -173,6 +173,7 @@ async fn main() -> Result<()> {
         tracing::warn!(%error,"initial feeding message state unavailable; settlement is unaffected");
     }
     let lnurl = LnurlService::new(&config.lnurl, &config.lightning_address, ledger.clone())?;
+    let invoice_backend = lnurl.invoice_backend();
     let nostr = if config.service.mode.nostr_enabled() {
         Some(NakClient::from_config(&config.nostr).await?)
     } else {
@@ -198,7 +199,7 @@ async fn main() -> Result<()> {
                 .cashu_receipts
                 .as_ref()
                 .context("treasury wallet registration missing")?;
-            treasury.worker(receipts, ledger.clone(), config.lnurl.collector.as_ref())
+            treasury.worker(receipts, ledger.clone(), invoice_backend.clone())
         })
         .transpose()?
         .flatten();
@@ -332,14 +333,12 @@ async fn main() -> Result<()> {
         }
     });
 
-    let mut breez_claims = tokio::spawn({
+    let mut mint_claims = tokio::spawn({
         let ledger = ledger.clone();
-        let collector = config.lnurl.collector.clone();
         async move {
-            match collector {
-                Some(collector) => ledger.run_breez_claim_recovery(collector).await,
-                None => pending::<Result<()>>().await,
-            }
+            ledger
+                .run_breez_claim_recovery(invoice_backend.as_ref())
+                .await
         }
     });
 
@@ -363,7 +362,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         result = &mut server => task_exit("HTTP server", result),
-        result = &mut breez_claims => task_exit("Breez claim recovery", result),
+        result = &mut mint_claims => task_exit("project mint claim recovery", result),
         result = &mut feeder => task_exit("feed worker", result),
         result = &mut price_reader => task_exit("price reader", result),
         result = &mut informational => task_exit("informational worker", result),
@@ -378,7 +377,7 @@ async fn main() -> Result<()> {
     };
 
     server.abort();
-    breez_claims.abort();
+    mint_claims.abort();
     feeder.abort();
     price_reader.abort();
     informational.abort();
@@ -759,12 +758,10 @@ async fn contact_create(
         return contact_cashu::checkout(&state, &intent, id, &capability, &headers).await;
     }
     // No raw body, deserializer, capability or provider error enters diagnostics.
-    let Some(collector) = &state.config.lnurl.collector else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
+    let backend = state.lnurl.invoice_backend();
     let result = state
         .ledger
-        .create_breez_contact_invoice(collector, &intent, &capability)
+        .create_breez_contact_invoice(backend.as_ref(), &intent, &capability)
         .await;
     match result {
         Ok(status) => private_response(

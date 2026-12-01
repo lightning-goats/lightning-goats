@@ -37,24 +37,61 @@ impl LnurlService {
             .reserve_invoice()
             .await?
             .context("invoice admission busy")?;
-        let result=async {
-            let quote=self.ledger.prepare_feeding_checkout(id, &address.user, &address.credit_pool,
-                &address.metadata, &descriptor, address.min_sendable_msat..=address.max_sendable_msat).await?;
-            let (intent, saved_invoice)=match quote {
-                FeedingQuote::Funded(credit_sats,threshold_sats)=>return Ok(Checkout::Funded{credit_sats,threshold_sats}),
-                FeedingQuote::Pending=>return Ok(Checkout::PendingFeed),
-                FeedingQuote::WaitingForPrice=>return Ok(Checkout::WaitingForPrice),
-                FeedingQuote::Prepared(intent,invoice)=>(intent,invoice),
+        let result = async {
+            let quote = self
+                .ledger
+                .prepare_feeding_checkout(
+                    id,
+                    &address.user,
+                    &address.credit_pool,
+                    &address.metadata,
+                    &descriptor,
+                    address.min_sendable_msat..=address.max_sendable_msat,
+                )
+                .await?;
+            let (intent, saved_invoice) = match quote {
+                FeedingQuote::Funded(credit_sats, threshold_sats) => {
+                    return Ok(Checkout::Funded {
+                        credit_sats,
+                        threshold_sats,
+                    });
+                }
+                FeedingQuote::Pending => return Ok(Checkout::PendingFeed),
+                FeedingQuote::WaitingForPrice => return Ok(Checkout::WaitingForPrice),
+                FeedingQuote::Prepared(intent, invoice) => (intent, invoice),
             };
-            let amount_sats=intent["amount_sat"].as_u64().context("invalid checkout amount")?;
-            let cashu=intent["checkout"]["creq"].as_str().context("checkout lost Cashu request")?.to_owned();
-            let payload=json!({"request_id":id,"amount_sat":amount_sats,"user":address.user,"credit_pool":address.credit_pool,
-                "description":intent["description"],"zap":false});
-            let invoice=self.project_invoice(&self.collector,id,&payload,saved_invoice).await?;
-            let uri=format!("bitcoin:?lightning={invoice}&creq={cashu}");
-            let cycle_id = intent["checkout"]["cycle_id"].as_str().map(Uuid::parse_str).transpose()?;
-            Ok(Checkout::Ready{cycle_id,amount_sats,invoice,cashu,uri})
-        }.await;
+            let amount_sats = intent["amount_sat"]
+                .as_u64()
+                .context("invalid checkout amount")?;
+            let cashu = intent["checkout"]["creq"]
+                .as_str()
+                .context("checkout lost Cashu request")?
+                .to_owned();
+            let request = ContributionInvoice {
+                request_id: id,
+                amount_sat: amount_sats,
+                user: &address.user,
+                credit_pool: &address.credit_pool,
+                description: intent["description"]
+                    .as_str()
+                    .context("checkout lost invoice description")?,
+                zap: false,
+            };
+            let invoice = self.project_invoice(request, saved_invoice).await?;
+            let uri = format!("bitcoin:?lightning={invoice}&creq={cashu}");
+            let cycle_id = intent["checkout"]["cycle_id"]
+                .as_str()
+                .map(Uuid::parse_str)
+                .transpose()?;
+            Ok(Checkout::Ready {
+                cycle_id,
+                amount_sats,
+                invoice,
+                cashu,
+                uri,
+            })
+        }
+        .await;
         self.ledger.finish_invoice_admission(admission).await?;
         result
     }

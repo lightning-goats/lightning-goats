@@ -4,7 +4,7 @@ use super::{
     treasury::Policy,
     treasury_client::{Client, Response},
 };
-use crate::{config::BreezCollectorConfig, ledger::LedgerStore};
+use crate::{ledger::LedgerStore, payment_backend::InvoiceBackend};
 use anyhow::{Result, ensure};
 use lightning_goats_cashu_receipt::treasury_rpc::{Command, FEE_TIME_VERSION, Request};
 use serde::Deserialize;
@@ -72,7 +72,7 @@ impl Wallet for Client {
     }
 }
 enum Issuer {
-    Mint(BreezCollectorConfig),
+    Mint(Arc<dyn InvoiceBackend>),
     #[cfg(test)]
     HistoricalFixture(crate::strike::StrikeRuntime),
 }
@@ -94,7 +94,7 @@ pub struct Worker<W: Wallet = Client> {
 impl<W: Wallet> Worker<W> {
     pub fn new(
         ledger: LedgerStore,
-        collector: BreezCollectorConfig,
+        collector: Arc<dyn InvoiceBackend>,
         registration: Arc<ReceiptPolicy>,
         policy: Arc<Policy>,
         wallet: W,
@@ -254,7 +254,7 @@ impl<W: Wallet> Worker<W> {
                 Issuer::Mint(collector) => {
                     self.ledger
                         .issue_breez_treasury_invoice(
-                            collector,
+                            collector.as_ref(),
                             &self.registration,
                             &self.policy,
                             work.id,

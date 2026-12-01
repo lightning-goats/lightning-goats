@@ -218,7 +218,7 @@ impl LedgerStore {
 
     pub async fn create_breez_contact_invoice(
         &self,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &dyn crate::payment_backend::InvoiceBackend,
         intent: &Intent,
         capability: &str,
     ) -> Result<Status> {
@@ -261,32 +261,26 @@ impl LedgerStore {
 
     pub(super) async fn issue_reserved_contact(
         &self,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &dyn crate::payment_backend::InvoiceBackend,
         id: Uuid,
         description_hash: &str,
     ) -> Result<()> {
-        #[derive(serde::Deserialize)]
-        struct Reply {
-            invoice: String,
-        }
         let reservation = self
             .reserve_invoice()
             .await?
             .context("invoice capacity exhausted")?;
         let result: Result<()> = async {
-            let reply: Reply = crate::private_ipc::request(
-                &collector.socket,
-                collector.peer_uid,
-                &serde_json::json!({"contact_id":id, "description_hash":description_hash}),
-                65536,
-                20,
-            )
-            .await?;
-            let invoice: lightning_invoice::Bolt11Invoice = reply.invoice.parse()?;
-            let hash = invoice.payment_hash().to_string();
-            let signed = crate::bolt11::verify(&reply.invoice, FEE_MSAT, &hash, description_hash)?;
+            let invoice = collector
+                .issue(crate::payment_backend::InvoiceRequest::Contact {
+                    contact_id: id,
+                    description_hash,
+                })
+                .await?;
+            let bolt11: lightning_invoice::Bolt11Invoice = invoice.parse()?;
+            let hash = bolt11.payment_hash().to_string();
+            let signed = crate::bolt11::verify(&invoice, FEE_MSAT, &hash, description_hash)?;
             crate::bolt11::verify_issuance_expiry(&signed, 900)?;
-            self.bind_breez_invoice(id, &reply.invoice, &hash).await
+            self.bind_breez_invoice(id, &invoice, &hash).await
         }
         .await;
         self.finish_invoice_admission(reservation).await?;

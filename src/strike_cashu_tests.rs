@@ -301,10 +301,10 @@ mod cashu_treasury_tests {
         let original = f.intent.digest()?;
         let open = |policy: Policy| Worker::new(
             f.ledger.clone(),
-            crate::config::BreezCollectorConfig {
+            Arc::new(crate::config::BreezCollectorConfig {
                 socket: "/run/lightning-goats-project-invoices.sock".into(),
                 peer_uid: 0,
-            },
+            }),
             Arc::new(copy_registration(&f.registration)),
             Arc::new(policy), PlanningOnly,
             Controls { issue: true, deliver: true, inspect: true, maximum_attempts: 8, ..Default::default() },

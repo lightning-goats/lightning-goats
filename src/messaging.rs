@@ -132,45 +132,44 @@ pub async fn run_publication_worker<
     base: Vec<String>,
     transport: T,
 ) -> Result<()> {
-    let mut metadata_checked = 0i64;
-    let mut author_metadata = None;
+    tokio::try_join!(
+        publish_base_routes(&ledger, &nak, &base, transport),
+        discover_optional_routes(&ledger, &nak, &router, &base)
+    )?;
+    Ok(())
+}
+
+async fn publish_base_routes<T: PublicationTransport + Send + Sync + 'static>(
+    ledger: &LedgerStore,
+    nak: &NakClient,
+    base: &[String],
+    transport: T,
+) -> Result<()> {
     let transport = std::sync::Arc::new(transport);
     let mut publications = tokio::task::JoinSet::new();
     loop {
-        let now = crate::cyberherd::calendar::now()?;
-        if now.saturating_sub(metadata_checked) >= 900 {
-            match advertise_relay_list(&ledger, &nak, &router, now).await {
-                Ok(event) => author_metadata = Some(event),
-                Err(_) => tracing::warn!(
-                    "relay-list advertisement retained for retry; payment publication continues"
-                ),
-            }
-            metadata_checked = now;
-        }
         if let Some(entry) = ledger.unplanned_publication().await? {
             match crate::nostr_event::VerifiedEvent::from_json(&entry.signed_event_json) {
-                Ok(event) if matches!(event.event().kind, 1 | 10002) => {
-                    let relays = router
-                        .public_interaction_relays(
-                            nak.project_pubkey(),
-                            &event.event().content,
-                            &event.event().tags,
-                            &base,
+                Ok(event)
+                    if event.event().id == entry.event_id
+                        && event.event().pubkey == nak.project_pubkey()
+                        && matches!(event.event().kind, 1 | 10002) =>
+                {
+                    ledger
+                        .plan_publication_for_discovery(
+                            &entry.event_id,
+                            base,
                             crate::cyberherd::calendar::now()?,
                         )
                         .await?;
-                    if event.event().kind != 10002
-                        && let Some(metadata) = &author_metadata
-                    {
-                        ledger.route_relay_metadata(metadata, &relays).await?;
-                    }
-                    ledger.plan_publication(&entry.event_id, &relays).await?;
                 }
                 _ => {
-                    ledger
-                        .mark_outbox_failed(&entry.event_id, "invalid signed public event")
-                        .await?;
-                    sleep(publish_retry_delay(entry.attempts)).await;
+                    ledger.hold_invalid_publication(&entry.event_id).await?;
+                    tracing::warn!(
+                        event_id = %entry.event_id,
+                        "invalid signed event retained for inspection"
+                    );
+                    continue;
                 }
             }
         }
@@ -208,6 +207,60 @@ pub async fn run_publication_worker<
     }
 }
 
+async fn discover_optional_routes<Q: crate::cyberherd::relay::Query>(
+    ledger: &LedgerStore,
+    nak: &NakClient,
+    router: &crate::relay_routing::Router<Q>,
+    base: &[String],
+) -> Result<()> {
+    let mut metadata_checked = None;
+    let mut author_metadata = None;
+    loop {
+        let now = crate::cyberherd::calendar::now()?;
+        let result = async {
+            if metadata_checked.is_none_or(|checked: i64| now.saturating_sub(checked) >= 900) {
+                metadata_checked = Some(now);
+                match advertise_relay_list(ledger, nak, router, now).await {
+                    Ok(event) => author_metadata = Some(event),
+                    Err(_) => tracing::warn!("relay-list advertisement retained for retry"),
+                }
+            }
+            let Some((id, raw)) = ledger.pending_publication_discovery(now).await? else {
+                return Ok(false);
+            };
+            let event = crate::nostr_event::VerifiedEvent::from_json(&raw)?;
+            let relays = router
+                .public_interaction_relays(
+                    nak.project_pubkey(),
+                    &event.event().content,
+                    &event.event().tags,
+                    base,
+                    now,
+                )
+                .await;
+            // A failed optional lookup cannot strand this note or future work.
+            // Finish the lookup with the base plan if discovery was unavailable.
+            let relays = relays.unwrap_or_else(|_| base.to_vec());
+            ledger.finish_publication_discovery(&id, &relays).await?;
+            if event.event().kind != 10002
+                && let Some(metadata) = &author_metadata
+            {
+                ledger.route_relay_metadata(metadata, &relays).await?;
+            }
+            anyhow::Ok(true)
+        }
+        .await;
+        match result {
+            Ok(true) => {}
+            Ok(false) => sleep(Duration::from_millis(250)).await,
+            Err(error) => {
+                tracing::warn!(%error, "optional relay discovery deferred");
+                sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
 async fn advertise_relay_list<Q: crate::cyberherd::relay::Query>(
     ledger: &LedgerStore,
     nak: &NakClient,
@@ -240,11 +293,6 @@ async fn advertise_relay_list<Q: crate::cyberherd::relay::Query>(
         .relay_metadata_signed(&intent)
         .await?
         .context("relay metadata signature absent")
-}
-
-fn publish_retry_delay(previous_attempts: u64) -> Duration {
-    let exponent = previous_attempts.min(5) as u32;
-    Duration::from_secs((1u64 << exponent).min(30))
 }
 
 #[cfg(test)]
@@ -334,11 +382,77 @@ mod tests {
         assert!(store.next_outbox_entry().await.unwrap().is_none());
     }
 
-    #[test]
-    fn retry_delay_is_bounded() {
-        assert_eq!(publish_retry_delay(0), Duration::from_secs(1));
-        assert_eq!(publish_retry_delay(1), Duration::from_secs(2));
-        assert_eq!(publish_retry_delay(5), Duration::from_secs(30));
-        assert_eq!(publish_retry_delay(100), Duration::from_secs(30));
+    struct StalledDiscovery;
+    impl crate::cyberherd::relay::Query for StalledDiscovery {
+        async fn query<'a>(
+            &'a self,
+            _filters: &'a [crate::cyberherd::relay::Filter],
+        ) -> Result<crate::cyberherd::relay::ReadBatch> {
+            std::future::pending().await
+        }
+    }
+
+    struct DirectAck;
+    impl PublicationTransport for DirectAck {
+        async fn publish(
+            &self,
+            _event: &crate::nostr_event::VerifiedEvent,
+            relay: &str,
+        ) -> Result<()> {
+            assert_eq!(relay, "wss://direct.example/");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn core_note_gets_a_direct_ack_through_stalled_discovery_and_invalid_predecessor() {
+        let (_directory, ledger) = store().await;
+        let invalid = ledger.append_event("test", &()).await.unwrap();
+        ledger
+            .enqueue_signed_message(invalid, "broken", "invalid bytes")
+            .await
+            .unwrap();
+        let seq = ledger.append_event("test", &()).await.unwrap();
+        let note = crate::nostr_event::test_event(1, 1, 100, "signed fixture", vec![]);
+        ledger
+            .enqueue_signed_message(seq, &note.id, &serde_json::to_string(&note).unwrap())
+            .await
+            .unwrap();
+        let relays = vec!["wss://direct.example/".to_owned()];
+        let nak = NakClient::new(
+            &crate::config::NostrConfig {
+                nak_path: "/unused/nak".into(),
+                nak_config_path: "/unused".into(),
+                bunker_pubkey: note.pubkey,
+                relays: relays.clone(),
+                bunker_relays: None,
+            },
+            "unused-synthetic-client".into(),
+        )
+        .unwrap();
+        let publisher = tokio::spawn(run_publication_worker(
+            ledger.clone(),
+            nak,
+            crate::relay_routing::Router::with_source(StalledDiscovery).unwrap(),
+            relays,
+            DirectAck,
+        ));
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let events = ledger.events_after(seq, 32).await.unwrap();
+                if events
+                    .iter()
+                    .any(|event| event.event_type == "nostr_publication_ack")
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("direct ACK must commit while discovery stays stalled");
+        assert!(ledger.unplanned_publication().await.unwrap().is_none());
+        publisher.abort();
     }
 }

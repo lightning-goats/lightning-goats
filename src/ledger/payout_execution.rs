@@ -5,7 +5,9 @@ use super::{
     to_i64,
 };
 use crate::payout::cashu::{ExecutionRequest, ReplacementFence};
-use crate::payout::execution::{Lease, Limits, Record, Request, State};
+#[cfg(test)]
+use crate::payout::execution::Request;
+use crate::payout::execution::{Lease, Limits, Record, State};
 use anyhow::{Context, Result, bail};
 use sqlx::Row;
 use sqlx::{Sqlite, Transaction};
@@ -511,6 +513,7 @@ impl LedgerStore {
         tx.commit().await?;
         Ok(state)
     }
+    #[cfg(test)]
     pub(crate) async fn claim_payout_execution(
         &self,
         request: &Request,
@@ -591,6 +594,7 @@ impl LedgerStore {
         })
     }
 }
+#[cfg(test)]
 async fn validate_scope(tx: &mut Transaction<'_, Sqlite>, request: &Request) -> Result<()> {
     let epoch: String =
         sqlx::query_scalar("SELECT stream_id FROM overlay_identity WHERE singleton=1")

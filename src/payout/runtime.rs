@@ -197,6 +197,9 @@ impl Config {
         if !self.enabled {
             bail!("payout worker is disabled");
         }
+        if self.policy.execution_enabled && self.funding_source.is_strike() {
+            bail!("live payout execution requires retained Cashu funding");
+        }
         ipc::protected_config(path)?;
         ipc::private_state(&self.state_dir)?;
         if [self.intake_uid, self.signer_uid, self.policy.scope.core_uid].contains(&ipc::uid()?) {

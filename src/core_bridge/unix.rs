@@ -83,7 +83,6 @@ impl Role {
                     | Request::ClaimCashuExecution { .. }
                     | Request::ClaimCashuReplacement { .. }
                     | Request::RetireCashuReplacement { .. }
-                    | Request::ClaimPayoutExecution { .. }
                     | Request::PayoutExecutionState { .. }
                     | Request::PayoutOutcome { .. }
                     | Request::PayoutOutcomeProgress { .. }
@@ -536,23 +535,7 @@ async fn serve_one(
                     Err(_) => Response::Rejected,
                 }
             }
-            Request::ClaimPayoutExecution { request } => match ledger
-                .claim_payout_execution(
-                    &request,
-                    crate::payout::execution::Limits {
-                        policy: reward_policy,
-                        account: resources.account,
-                        enabled: payout_execution_enabled && mode.feeder_enabled(),
-                        nostr: mode.nostr_enabled(),
-                    },
-                )
-                .await
-            {
-                Ok(lease) => Response::PayoutExecutionClaim {
-                    lease: Box::new(lease),
-                },
-                Err(_) => Response::Rejected,
-            },
+            Request::ClaimPayoutExecution { .. } => Response::Rejected,
             Request::PayoutExecutionState {
                 expected_epoch,
                 reservation_id,
@@ -567,7 +550,7 @@ async fn serve_one(
                     crate::payout::execution::Limits {
                         policy: reward_policy,
                         account: resources.account,
-                        enabled: payout_execution_enabled && mode.feeder_enabled(),
+                        enabled: false,
                         nostr: mode.nostr_enabled(),
                     },
                 )

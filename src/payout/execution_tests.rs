@@ -111,7 +111,7 @@ async fn supported_zap_execution_claim_requires_public_authority_and_intake_cann
             .is_err()
     );
     let (uid, gid) = self_credentials().unwrap();
-    let config = BridgeConfig {
+    let mut config = BridgeConfig {
         socket: w.f.root.path().join("intake-only.sock"),
         peer_uid: uid,
         group_gid: gid,
@@ -121,6 +121,9 @@ async fn supported_zap_execution_claim_requires_public_authority_and_intake_cann
         payout_execution_enabled: true,
         payout_account_id: Some(w.policy.scope.provider.account_id),
     };
+    assert!(config.validate().is_err());
+    config.reward_policy.as_mut().unwrap().funding_source =
+        crate::reward_funding::RewardFundingSource::RetainedCashu;
     let task = tokio::spawn(
         Server::bind(&config)
             .await

@@ -323,7 +323,7 @@ pub(crate) struct VerifiedRow {
 impl VerifiedRow {
     pub(crate) async fn from_member_ecash(
         packet: &Packet,
-        collector: &crate::config::ProjectCollectorConfig,
+        collector: &dyn super::custody_evidence::CustodyEvidence,
     ) -> Result<Self> {
         packet.validate()?;
         let Disposition::MemberEcash {
@@ -334,14 +334,13 @@ impl VerifiedRow {
         else {
             bail!("expected member ecash receipt");
         };
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Receipt {
-            amount_sat: u64,
-            fee_sat: u64,
-        }
-        let receipt:Option<Receipt>=crate::private_ipc::request(&collector.socket,collector.peer_uid,
-            &serde_json::json!({"member_ecash_receipt":packet.header.reservation.request_id,"member":packet.row.member,"terms_hash":terms_hash}),65536,20).await?;
+        let receipt = collector
+            .member_receipt(
+                packet.header.reservation.request_id,
+                &packet.row.member,
+                terms_hash,
+            )
+            .await?;
         anyhow::ensure!(
             receipt.is_some_and(|r| r.amount_sat == *amount_sats && r.fee_sat == *fee_sats),
             "collector has no matching member swap"
@@ -358,12 +357,13 @@ impl VerifiedRow {
     }
     pub async fn from_reclaim(
         packet: &Packet,
-        collector: &crate::config::ProjectCollectorConfig,
+        collector: &dyn super::custody_evidence::CustodyEvidence,
     ) -> Result<Self> {
         packet.validate()?;
         let r = &packet.header.reservation;
-        let receipt: Option<u64> = crate::private_ipc::request(&collector.socket,collector.peer_uid,
-            &serde_json::json!({"reclaim_receipt":r.request_id,"plan":r.plan_hash,"member":packet.row.member}),65536,20).await?;
+        let receipt = collector
+            .reclaim_receipt(r.request_id, &r.plan_hash, &packet.row.member)
+            .await?;
         anyhow::ensure!(
             matches!(packet.row.disposition, Disposition::OperatorReclaimed)
                 && receipt == Some(packet.row.gross_sats),
@@ -381,7 +381,7 @@ impl VerifiedRow {
     pub async fn from_cashu(
         packet: &Packet,
         claim: &crate::payout::cashu::ExecutionRequest,
-        collector: &crate::config::ProjectCollectorConfig,
+        collector: &dyn super::custody_evidence::CustodyEvidence,
     ) -> Result<Self> {
         packet.validate()?;
         let Disposition::CashuPaid {
@@ -399,7 +399,7 @@ impl VerifiedRow {
             || claim.payment_hash != *payment_hash
             || claim.amount_sat != *amount_sats
             || claim.gross_sats != packet.row.gross_sats
-            || crate::payout::cashu::settled_fee(collector, claim).await? != Some(*fee_sats)
+            || collector.settled_fee(claim).await? != Some(*fee_sats)
         {
             bail!("Cashu receipt differs from reported settlement");
         }

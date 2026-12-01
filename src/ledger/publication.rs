@@ -21,6 +21,12 @@ struct Attempt {
     attempt: u64,
     next_attempt: i64,
 }
+#[derive(Clone, Copy)]
+pub(crate) enum PublicationLane {
+    FirstDirect,
+    Supplemental,
+}
+
 #[derive(Debug, Clone)]
 pub struct PublicationWork {
     pub event_id: String,
@@ -286,6 +292,14 @@ impl LedgerStore {
     }
 
     pub async fn reserve_publication(&self, now: i64) -> Result<Option<PublicationWork>> {
+        self.reserve_publication_for(now, None).await
+    }
+
+    pub(crate) async fn reserve_publication_for(
+        &self,
+        now: i64,
+        lane: Option<PublicationLane>,
+    ) -> Result<Option<PublicationWork>> {
         if now < 0 {
             bail!("invalid publication clock");
         }
@@ -294,20 +308,28 @@ impl LedgerStore {
         let mut candidates: Vec<_> = progress
             .routes
             .iter()
-            .filter(|(_, r)| r.attempt.as_ref().is_none_or(|a| a.next_attempt <= now))
-            .collect();
-        candidates.sort_by_key(|((event_id, relay), r)| {
-            (
-                r.supplemental
+            .filter(|(_, route)| route.attempt.as_ref().is_none_or(|a| a.next_attempt <= now))
+            .filter_map(|(key @ (event_id, relay), route)| {
+                let supplemental = route.supplemental
                     || progress.directly_acked.contains(event_id)
-                    || crate::relay_routing::is_broadcaster(relay),
-                r.attempt.as_ref().map_or(0, |a| a.next_attempt),
-                r.order,
+                    || crate::relay_routing::is_broadcaster(relay);
+                match lane {
+                    Some(PublicationLane::FirstDirect) if supplemental => None,
+                    Some(PublicationLane::Supplemental) if !supplemental => None,
+                    _ => Some((key, route, supplemental)),
+                }
+            })
+            .collect();
+        candidates.sort_by_key(|(_, route, supplemental)| {
+            (
+                *supplemental,
+                route.attempt.as_ref().map_or(0, |a| a.next_attempt),
+                route.order,
             )
         });
         let mut expired = Vec::new();
         let mut work = None;
-        for (key @ (event_id, relay), route) in candidates {
+        for (key @ (event_id, relay), route, _) in candidates {
             // Point lookup, including suppression, before any publication lease.
             let outbox: Option<(String, bool)> = sqlx::query_as("SELECT o.signed_event_json, COALESCE(o.published_at<=? AND CASE WHEN json_valid(o.signed_event_json) THEN json_extract(o.signed_event_json,'$.kind')=1 ELSE 0 END,0) FROM message_outbox o WHERE o.event_id=? AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)")
                 .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))

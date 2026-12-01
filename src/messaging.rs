@@ -1,10 +1,13 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use tokio::time::sleep;
 
 use crate::{
-    config::RuntimeMode, ledger::LedgerStore, nostr::NakClient, presentation::MessageRenderer,
+    config::RuntimeMode,
+    ledger::{LedgerStore, PublicationLane},
+    nostr::NakClient,
+    presentation::MessageRenderer,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,23 +135,33 @@ pub async fn run_publication_worker<
     base: Vec<String>,
     transport: T,
 ) -> Result<()> {
+    let transport = Arc::new(transport);
     tokio::try_join!(
-        publish_base_routes(&ledger, &nak, &base, transport),
+        publish_routes(&ledger, &nak, Some(&base), transport.clone()),
+        publish_routes(&ledger, &nak, None, transport),
         discover_optional_routes(&ledger, &nak, &router, &base)
     )?;
     Ok(())
 }
 
-async fn publish_base_routes<T: PublicationTransport + Send + Sync + 'static>(
+async fn publish_routes<T: PublicationTransport + Send + Sync + 'static>(
     ledger: &LedgerStore,
     nak: &NakClient,
-    base: &[String],
-    transport: T,
+    base: Option<&[String]>,
+    transport: Arc<T>,
 ) -> Result<()> {
-    let transport = std::sync::Arc::new(transport);
+    // Optional routes share one slot. A stalled tail cannot fill the slots
+    // reserved for a note that has yet to reach any configured direct relay.
+    let (lane, concurrency) = if base.is_some() {
+        (PublicationLane::FirstDirect, 3)
+    } else {
+        (PublicationLane::Supplemental, 1)
+    };
     let mut publications = tokio::task::JoinSet::new();
     loop {
-        if let Some(entry) = ledger.unplanned_publication().await? {
+        if let Some(base) = base
+            && let Some(entry) = ledger.unplanned_publication().await?
+        {
             match crate::nostr_event::VerifiedEvent::from_json(&entry.signed_event_json) {
                 Ok(event)
                     if event.event().id == entry.event_id
@@ -173,9 +186,9 @@ async fn publish_base_routes<T: PublicationTransport + Send + Sync + 'static>(
                 }
             }
         }
-        while publications.len() < 4 {
+        while publications.len() < concurrency {
             let Some(job) = ledger
-                .reserve_publication(crate::cyberherd::calendar::now()?)
+                .reserve_publication_for(crate::cyberherd::calendar::now()?, Some(lane))
                 .await?
             else {
                 break;
@@ -402,6 +415,83 @@ mod tests {
             assert_eq!(relay, "wss://direct.example/");
             Ok(())
         }
+    }
+
+    struct StalledFanout(Arc<std::sync::atomic::AtomicUsize>);
+    impl PublicationTransport for StalledFanout {
+        async fn publish(
+            &self,
+            _event: &crate::nostr_event::VerifiedEvent,
+            relay: &str,
+        ) -> Result<()> {
+            if relay == "wss://direct.example/" {
+                return Ok(());
+            }
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn old_fanout_cannot_occupy_first_direct_capacity() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_directory, ledger) = store().await;
+        let base = vec!["wss://direct.example/".to_owned()];
+        let plan = [base[0].clone(), "wss://optional.example/".to_owned()];
+        let now = crate::cyberherd::calendar::now().unwrap();
+        for index in 0..4 {
+            let seq = ledger.append_event("test", &()).await.unwrap();
+            let event = crate::nostr_event::test_event(1, 1, 100 + index, "old note", vec![]);
+            ledger
+                .enqueue_signed_message(seq, &event.id, &serde_json::to_string(&event).unwrap())
+                .await
+                .unwrap();
+            ledger.plan_publication(&event.id, &plan).await.unwrap();
+            let direct = ledger.reserve_publication(now).await.unwrap().unwrap();
+            assert_eq!(direct.event_id, event.id);
+            assert_eq!(direct.relay, base[0]);
+            ledger.finish_publication(&direct, true, now).await.unwrap();
+        }
+
+        let note = crate::nostr_event::test_event(1, 1, 200, "new note", vec![]);
+        let nak = NakClient::new(
+            &crate::config::NostrConfig {
+                nak_path: "/unused/nak".into(),
+                nak_config_path: "/unused".into(),
+                bunker_pubkey: note.pubkey.clone(),
+                relays: base.clone(),
+                bunker_relays: None,
+            },
+            "unused-synthetic-client".into(),
+        )
+        .unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let publisher = tokio::spawn(run_publication_worker(
+            ledger.clone(),
+            nak,
+            crate::relay_routing::Router::with_source(StalledDiscovery).unwrap(),
+            base,
+            StalledFanout(count.clone()),
+        ));
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while count.load(Ordering::Relaxed) == 0 {
+                sleep(Duration::from_millis(20)).await;
+            }
+            let seq = ledger.append_event("test", &()).await.unwrap();
+            ledger
+                .enqueue_signed_message(seq, &note.id, &serde_json::to_string(&note).unwrap())
+                .await
+                .unwrap();
+            while ledger.next_outbox_entry().await.unwrap().is_some() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a new note must get a direct ACK while older relay fan-out stalls");
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        publisher.abort();
     }
 
     #[tokio::test]

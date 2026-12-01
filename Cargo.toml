@@ -22,6 +22,9 @@ path = "src/bin/lightning-goats-gateway.rs"
 name = "cyberherdd"
 path = "src/bin/cyberherdd.rs"
 
+[features]
+legacy-strike-recovery = []
+
 [dependencies]
 lightning-goats-cashu-receipt = { path = "crates/cashu-receipt", version = "=0.1.0" }
 lightning-goats-nostr-event = { path = "crates/nostr-event", version = "=0.1.0" }

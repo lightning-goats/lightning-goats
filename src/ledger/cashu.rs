@@ -17,6 +17,7 @@ mod treasury_scheduling;
 mod treasury_status;
 pub use treasury::TreasuryPlan;
 #[cfg(unix)]
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub(crate) use treasury::TreasurySettlementState;
 pub use treasury_status::{CashuSettlementStatus, FinancialPlanStatus};
 

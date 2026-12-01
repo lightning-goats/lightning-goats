@@ -46,6 +46,17 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.write_archive()
         SMOKE.verify_and_smoke(self.archive, SOURCE)
 
+    def test_offline_recovery_executable_and_provisioning_are_rejected(self):
+        self.files["lightning-goatsctl"] = b'#!/bin/sh\nprintf "verify-restored-cashu-strike\\n"\n'
+        self.write_archive()
+        with self.assertRaisesRegex(ValueError, "offline Strike recovery commands"):
+            SMOKE.verify_and_smoke(self.archive, SOURCE)
+
+        self.files["deploy/scripts/install-strike-key.sh"] = b"fixture"
+        self.write_archive()
+        with self.assertRaisesRegex(ValueError, "offline Strike recovery files"):
+            SMOKE.verify_and_smoke(self.archive, SOURCE)
+
     def test_missing_gateway_fails_even_with_matching_manifest(self):
         del self.files["lightning-goats-gateway"]
         self.write_archive()

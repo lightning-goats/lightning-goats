@@ -107,6 +107,7 @@ impl LedgerStore {
         .transpose()
     }
 
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn contact_for_receive(&self, id: Uuid) -> Result<Option<Uuid>> {
         sqlx::query_scalar::<_, String>(
             "SELECT id FROM private_contact_intents WHERE receive_request_id=? AND state='issued'",
@@ -175,6 +176,7 @@ impl LedgerStore {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn accept_contact_fee(
         &self,
         contact: Uuid,

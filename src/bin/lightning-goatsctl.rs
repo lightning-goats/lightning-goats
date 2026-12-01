@@ -27,6 +27,7 @@ enum Command {
     /// Validate protected daemon settings offline, without opening its database or credentials.
     CheckConfig,
     /// Apply one authenticated late receive to its original historical contribution or contact.
+    #[cfg(feature = "legacy-strike-recovery")]
     ReconcileHistoricalReceive {
         #[arg(long)]
         request_id: Uuid,
@@ -45,6 +46,7 @@ enum Command {
         output: PathBuf,
     },
     /// Read one original Strike treasury receive selected from a fenced Cashu checkpoint.
+    #[cfg(feature = "legacy-strike-recovery")]
     VerifyRestoredCashuStrike {
         #[arg(long)]
         selection: PathBuf,
@@ -107,6 +109,7 @@ enum Command {
         dry_run: bool,
     },
     /// Print a non-authorizing draft from an original finalized failed hold.
+    #[cfg(feature = "legacy-strike-recovery")]
     FailedCostTemplate {
         #[arg(long)]
         reservation: Uuid,
@@ -115,6 +118,7 @@ enum Command {
     },
     /// Preview or apply a protected operator-reviewed failed-payment cost.
     /// This never resends a payment or claims member delivery.
+    #[cfg(feature = "legacy-strike-recovery")]
     ReconcileFailedCost {
         #[arg(long)]
         approval: PathBuf,
@@ -156,6 +160,7 @@ enum Command {
         apply: bool,
     },
     /// Verify and optionally record one original Cashu treasury settlement.
+    #[cfg(feature = "legacy-strike-recovery")]
     ReconcileCashuSettlement {
         #[arg(long)]
         approval: PathBuf,
@@ -222,6 +227,7 @@ async fn main() -> Result<()> {
             bail!("restored Cashu feeder observation requires Unix protected-file authority");
         }
     }
+    #[cfg(feature = "legacy-strike-recovery")]
     if let Command::VerifyRestoredCashuStrike {
         selection,
         selection_sha256,
@@ -311,7 +317,7 @@ async fn main() -> Result<()> {
         }
         _ => {}
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "legacy-strike-recovery"))]
     if matches!(
         args.command,
         Command::ReconcileFailedCost { .. }
@@ -347,6 +353,7 @@ async fn main() -> Result<()> {
             bail!("credit retirement requires Unix protected-file authority");
         }
     }
+    #[cfg(feature = "legacy-strike-recovery")]
     if let Command::ReconcileCashuSettlement {
         approval,
         writers_stopped,
@@ -489,9 +496,9 @@ async fn main() -> Result<()> {
         }
     }
     let config = match args.command {
-        Command::Status | Command::ReconcileHistoricalReceive { .. } => {
-            AppConfig::load_for_recovery(&args.config)?
-        }
+        #[cfg(feature = "legacy-strike-recovery")]
+        Command::ReconcileHistoricalReceive { .. } => AppConfig::load_for_recovery(&args.config)?,
+        Command::Status => AppConfig::load_for_recovery(&args.config)?,
         _ => AppConfig::load(&args.config)?,
     };
     if let Command::RetireFeedCredit {
@@ -516,12 +523,16 @@ async fn main() -> Result<()> {
             return Ok(());
         }
     }
-    let ledger = if matches!(
+    #[cfg(feature = "legacy-strike-recovery")]
+    let historical = matches!(
         args.command,
         Command::ReconcileFailedCost { .. }
             | Command::FailedCostTemplate { .. }
             | Command::ReconcileHistoricalReceive { .. }
-    ) {
+    );
+    #[cfg(not(feature = "legacy-strike-recovery"))]
+    let historical = false;
+    let ledger = if historical {
         #[cfg(unix)]
         {
             LedgerStore::connect_existing_recovery(&config.database.url).await?
@@ -535,7 +546,11 @@ async fn main() -> Result<()> {
     };
 
     match args.command {
-        Command::VerifyRestoredCashuStrike { .. } | Command::ObserveRestoredCashuFeeder { .. } => {
+        #[cfg(feature = "legacy-strike-recovery")]
+        Command::VerifyRestoredCashuStrike { .. } => {
+            unreachable!("handled before database initialization")
+        }
+        Command::ObserveRestoredCashuFeeder { .. } => {
             unreachable!("handled before database initialization")
         }
         Command::ReleaseFinancialPlan { .. } => {
@@ -546,6 +561,7 @@ async fn main() -> Result<()> {
         | Command::VerifyCoreUpgrade { .. } => {
             bail!("legacy core upgrade operations require Unix protected-file authority");
         }
+        #[cfg(feature = "legacy-strike-recovery")]
         Command::ReconcileHistoricalReceive {
             request_id,
             receive_id,
@@ -581,6 +597,7 @@ async fn main() -> Result<()> {
                 }
             );
         }
+        #[cfg(feature = "legacy-strike-recovery")]
         Command::FailedCostTemplate {
             reservation,
             member,
@@ -592,6 +609,7 @@ async fn main() -> Result<()> {
                 )?
             );
         }
+        #[cfg(feature = "legacy-strike-recovery")]
         Command::ReconcileFailedCost {
             approval,
             evidence,
@@ -709,8 +727,11 @@ async fn main() -> Result<()> {
                 println!("reconciled feed attempt {id} as not physically fed");
             }
         },
+        #[cfg(feature = "legacy-strike-recovery")]
+        Command::ReconcileCashuSettlement { .. } => {
+            unreachable!("handled before database initialization")
+        }
         Command::PlanCashuSettlement { .. }
-        | Command::ReconcileCashuSettlement { .. }
         | Command::InspectCashuSettlement { .. }
         | Command::CheckConfig => {
             unreachable!("handled before database initialization")

@@ -9,6 +9,7 @@ pub(crate) use fixture::Client;
 use anyhow::{Context, Result, bail};
 
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -286,11 +287,13 @@ fn decode<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
     serde_json::from_slice(raw).map_err(|_| anyhow::anyhow!("invalid Strike payout JSON"))
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Deserialize)]
 struct Amount {
     amount: String,
     currency: String,
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 impl Amount {
     fn sats(&self) -> Result<u64> {
         if self.currency != "BTC" || self.amount.trim() != self.amount {
@@ -304,6 +307,7 @@ impl Amount {
         Ok(msat / 1000)
     }
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Conversion {
@@ -311,6 +315,7 @@ struct Conversion {
     source_currency: String,
     target_currency: String,
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Money {
@@ -320,6 +325,7 @@ struct Money {
     lightning_network_fee: Option<Amount>,
     conversion_rate: Option<Conversion>,
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 impl Money {
     fn validate(&self, doc: &QuoteDocument, fee_cap: u64) -> Result<(u64, u64)> {
         let (fee, total) = self.observe(doc)?;
@@ -375,12 +381,14 @@ impl Money {
     }
 }
 
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Lightning {
     network_fee: Option<Amount>,
     pre_image: Option<String>,
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PaymentWire {
@@ -392,6 +400,7 @@ pub(crate) struct PaymentWire {
     #[serde(flatten)]
     money: Money,
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub(crate) fn verify_read_record(
     binding: &BindingRecord,
     wire: PaymentWire,
@@ -410,6 +419,7 @@ pub(crate) fn verify_read_record(
         observed_at: now,
     })
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn validate_payment(
     quote: &QuoteRecord,
     wire: &PaymentWire,
@@ -443,6 +453,7 @@ fn validate_payment(
     }
     Ok((fee, total, completed))
 }
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 fn timestamp(value: &str) -> Result<i64> {
     if value.len() > 64 {
         bail!("invalid provider timestamp");

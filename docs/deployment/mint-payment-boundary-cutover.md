@@ -117,6 +117,25 @@ The receiver reported active mode, a reachable gateway and `payment_backend=cash
 
 For rollback, stop the receiver, invoice socket and both collector services together. Restore the previous verified receiver and CLI from the protected cutover backup and remove the two service overrides introduced by this release. Reload systemd, start the invoice socket and both collector services, then start the receiver. Verify the running release, collector versions, health, feeder credit and original treasury bindings. Keep the current journals, including proof secrets, invoice bindings and delivery state.
 
+### Original Strike records
+
+The normal package builds without the legacy recovery feature. Preserve the
+original journals, signed invoices, and independently verified settlement
+evidence. If an unresolved historical operation requires a provider lookup,
+build the recovery CLI in a separate target directory and retain it as an
+offline maintenance artifact.
+
+```sh
+cargo build --release --locked --features legacy-strike-recovery \
+  --bin lightning-goatsctl --target-dir target/legacy-strike-recovery
+```
+
+Use that artifact in the protected recovery context for the corresponding
+original receive, treasury reconciliation, failed cost, or restore review.
+Keep the reviewed approval, original provider scope, and already retained
+results together. Journal replay and Cashu payment traffic use the ordinary
+build.
+
 ### HOME private mint origin
 
 HOME runs the invoice and claim collector alongside the mint. The private

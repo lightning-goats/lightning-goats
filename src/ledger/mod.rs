@@ -5,6 +5,7 @@ mod breez;
 #[cfg(unix)]
 mod cashu;
 #[cfg(unix)]
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub(crate) use cashu::TreasurySettlementState;
 #[cfg(unix)]
 pub use cashu::{CashuImportResult, CashuSettlementStatus, FinancialPlanStatus, TreasuryPlan};
@@ -63,6 +64,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 enum SettlementEvidence<'a> {
     Native,
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     ReconciledInvoice(uuid::Uuid),
     MintClaim {
         invoice_id: uuid::Uuid,
@@ -137,6 +139,7 @@ impl LedgerStore {
     }
 
     /// The receive adapter matched this invoice to an authoritative settlement.
+    #[cfg(any(test, feature = "legacy-strike-recovery"))]
     pub(crate) async fn record_reconciled_invoice(
         &self,
         payment: &SettledPayment,
@@ -331,9 +334,13 @@ impl LedgerStore {
             append_event_in_transaction(&mut transaction, "payment_received", &payload).await?;
 
         credit::record_native_btc(&mut transaction, settlement_id, ledger_id, event_seq).await?;
-        if let SettlementEvidence::MintClaim { invoice_id, .. }
-        | SettlementEvidence::ReconciledInvoice(invoice_id) = evidence
-        {
+        let invoice_id = match evidence {
+            SettlementEvidence::MintClaim { invoice_id, .. } => Some(invoice_id),
+            #[cfg(any(test, feature = "legacy-strike-recovery"))]
+            SettlementEvidence::ReconciledInvoice(invoice_id) => Some(invoice_id),
+            SettlementEvidence::Native => None,
+        };
+        if let Some(invoice_id) = invoice_id {
             zap::stage_receipt(
                 &mut transaction,
                 payment,

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 mod cashu_correlations;
 pub mod cashu_feeder_review;
+#[cfg(any(test, feature = "legacy-strike-recovery"))]
 pub mod cashu_strike_review;
 mod cashu_upgrade;
 pub use cashu_correlations::CashuCorrelationReview;

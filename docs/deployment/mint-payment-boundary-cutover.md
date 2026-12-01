@@ -116,3 +116,22 @@ The running receiver matched the verified package. The receiver and both collect
 The receiver reported active mode, a reachable gateway and `payment_backend=cashu_mint`. Feeder credit was 32 sats before and after, with zero feeds due. All six public Lightning Addresses returned their expected callbacks. An unpaid 1-sat invoice from the herd callback decoded as mainnet with a 900-second expiry and a description hash matching the exact LNURL metadata. Funded contact delivery, a community NIP-57 zap, an opted-in member reward, a funded checkout and an approved foreign-token conversion still require their respective live inputs.
 
 For rollback, stop the receiver, invoice socket and both collector services together. Restore the previous verified receiver and CLI from the protected cutover backup and remove the two service overrides introduced by this release. Reload systemd, start the invoice socket and both collector services, then start the receiver. Verify the running release, collector versions, health, feeder credit and original treasury bindings. Keep the current journals, including proof secrets, invoice bindings and delivery state.
+
+### HOME private mint origin
+
+HOME runs the invoice and claim collector alongside the mint. The private
+collector endpoint proxies project quotes to Nutshell, which uses its local
+reserve adapter for Lightning settlement. The VPS edge routes public requests
+to the existing HOME origins.
+
+Retire the former direct reserve HTTP routes from the private origin. Preserve
+the installed client certificate checks, source admission, and project quote
+location. The reserve health endpoint remains available through its local Unix
+socket. For acceptance, validate the installed Nginx configuration, confirm
+that an authenticated request to the former wallet path receives HTTP 404, and
+confirm that the mint quote route still reaches its existing authentication
+boundary. Public Lightning discovery and the public mint capability endpoint
+should remain available.
+
+For a proxy rollback, restore the prior route policy with the mint-only
+boundary intact and keep the existing mint and reserve journals.

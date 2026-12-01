@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::config::BreezCollectorConfig;
+use crate::config::ProjectCollectorConfig;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ContributionInvoice<'a> {
@@ -68,7 +68,7 @@ pub trait InvoiceBackend: Send + Sync {
     ) -> BoxFuture<'a, Result<ClaimStatus>>;
 }
 
-impl InvoiceBackend for BreezCollectorConfig {
+impl InvoiceBackend for ProjectCollectorConfig {
     fn issue<'a>(&'a self, request: InvoiceRequest<'a>) -> BoxFuture<'a, Result<String>> {
         #[derive(Deserialize)]
         struct Reply {

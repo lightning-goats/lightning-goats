@@ -337,9 +337,9 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
         let description_hash="cf".repeat(32);
         let invoice=crate::test_invoices::invoice_with_payment_hash(600000,&description_hash,
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap(),[0x41;32]);
-        ledger.prepare_breez_invoice(id,&json!({"amount_sat":600,"user":"dexter","credit_pool":"herd","zap":false})).await.unwrap();
-        ledger.bind_breez_invoice(id,&invoice,&hash).await.unwrap();
-        let collector=crate::config::BreezCollectorConfig{socket:dir.path().join("viewer.sock"),peer_uid:crate::private_ipc::uid().unwrap()};
+        ledger.prepare_project_invoice(id,&json!({"amount_sat":600,"user":"dexter","credit_pool":"herd","zap":false})).await.unwrap();
+        ledger.bind_project_invoice(id,&invoice,&hash).await.unwrap();
+        let collector=crate::config::ProjectCollectorConfig{socket:dir.path().join("viewer.sock"),peer_uid:crate::private_ipc::uid().unwrap()};
         let listener=tokio::net::UnixListener::bind(&collector.socket).unwrap();
         let server=tokio::spawn(async move {
             let (mut socket,_)=listener.accept().await.unwrap();
@@ -347,7 +347,7 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
             assert_eq!(request,json!({"claim_status":id}));
             crate::private_ipc::write(&mut socket,&json!({"request_id":id,"payment_hash":hash,"amount_sat":600,"proof_digest":"bc".repeat(32)}),65536).await.unwrap();
         });
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         server.await.unwrap();
         assert_eq!(ledger.feed_credit_sats().await.unwrap(),600);
         registration.approved.insert(("goats".into(),"v1".into()),MintImportLimit{maximum_gross_sats:1000,maximum_net_sats:1000});
@@ -387,7 +387,7 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
     assert!(ledger.claim_cashu_treasury_work(&registration, &controls, false, 100, 10).await.unwrap().is_none());
     let issue = ledger.claim_cashu_treasury_work(&registration, &controls, true, 100, 10).await.unwrap().unwrap();
     assert_eq!((issue.id,issue.stage),(intent.id,Stage::Issue));
-    let collector = crate::config::BreezCollectorConfig {
+    let collector = crate::config::ProjectCollectorConfig {
         socket: dir.path().join("collector.sock"), peer_uid: crate::private_ipc::uid().unwrap(),
     };
     let digest = lightning_goats_cashu_receipt::treasury::hex_digest(intent.digest().unwrap());
@@ -403,7 +403,7 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
         assert_eq!(request, expected);
         crate::private_ipc::write(&mut stream, &reply, 65536).await.unwrap();
     });
-    let issued = ledger.issue_breez_treasury_invoice(&collector, &registration, &policy, intent.id).await.unwrap();
+    let issued = ledger.issue_project_treasury_invoice(&collector, &registration, &policy, intent.id).await.unwrap();
     server.await.unwrap();
     assert_eq!(issued.invoice, invoice);
     assert_eq!(ledger.cashu_treasury_invoice(intent.id).await.unwrap().unwrap().invoice, invoice);
@@ -427,7 +427,7 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
     assert!(ledger.claim_cashu_treasury_work(&registration,&controls,true,1000,10).await.unwrap().is_none());
     drop(ledger);
     let ledger = LedgerStore::connect(&url).await.unwrap();
-    assert_eq!(ledger.issue_breez_treasury_invoice(&collector, &registration, &policy, intent.id)
+    assert_eq!(ledger.issue_project_treasury_invoice(&collector, &registration, &policy, intent.id)
         .await.unwrap().invoice, invoice);
     if collector.socket.exists() { std::fs::remove_file(&collector.socket).unwrap(); }
     let listener = tokio::net::UnixListener::bind(&collector.socket).unwrap();
@@ -441,7 +441,7 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
         crate::private_ipc::write(&mut stream, &reply, 65536).await.unwrap();
     });
     assert!(ledger.begin_feed_attempt(1000).await.unwrap().is_none());
-    assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+    assert!(ledger.poll_project_claim(&collector).await.unwrap());
     server.await.unwrap();
     assert!(ledger.record_cashu_melt_result(&registration, &report).await.unwrap());
     let amounts: (i64,i64,i64) = sqlx::query_as("SELECT deposit_sats,fee_sats,change_sats FROM breez_treasury_source_results WHERE intent_id=?")
@@ -453,7 +453,7 @@ async fn exercise_conversion_restart(mixed:bool, priced: bool) {
     assert_eq!(super::treasury::daily_fee_remaining(&mut tx,now,100).await.unwrap(), 100-fee);
     tx.rollback().await.unwrap();
     assert_eq!(count(&ledger, "breez_collected_claims").await, 1+i64::from(mixed));
-    assert!(!ledger.poll_breez_claim(&collector).await.unwrap());
+    assert!(!ledger.poll_project_claim(&collector).await.unwrap());
     assert!(ledger.record_payment(&SettledPayment {
         source: "strike".into(), source_id: Uuid::new_v4().to_string(),
         payment_hash: Some(issued.payment_hash), address_user: "dexter".into(),

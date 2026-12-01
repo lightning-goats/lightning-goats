@@ -30,18 +30,18 @@ async fn direct_operator_worker_fixture() -> anyhow::Result<()> {
     ledger.initialize_reward_funding().await?;
     let id: Uuid = inputs["claim"].as_str().unwrap().parse()?;
     ledger
-        .prepare_breez_invoice(
+        .prepare_project_invoice(
             id,
             &serde_json::json!({"amount_sat":32,"user":"herd","credit_pool":"herd","zap":false}),
         )
         .await?;
     ledger
-        .bind_breez_invoice(id, "fixture", inputs["payment_hash"].as_str().unwrap())
+        .bind_project_invoice(id, "fixture", inputs["payment_hash"].as_str().unwrap())
         .await?;
     let socket = root.join("collector.sock");
     assert!(
         ledger
-            .poll_breez_claim(&crate::config::BreezCollectorConfig {
+            .poll_project_claim(&crate::config::ProjectCollectorConfig {
                 socket: socket.clone(),
                 peer_uid: uid
             })

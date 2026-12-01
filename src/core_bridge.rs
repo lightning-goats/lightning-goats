@@ -34,6 +34,9 @@ impl BridgeConfig {
         }
         if let Some(policy) = &self.reward_policy {
             policy.validate()?;
+            if self.payout_execution_enabled && policy.funding_source.is_strike() {
+                bail!("live payout execution requires retained Cashu funding");
+            }
         }
         if self
             .payout_peer_uid

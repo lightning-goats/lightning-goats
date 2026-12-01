@@ -301,7 +301,7 @@ mod cashu_treasury_tests {
         let original = f.intent.digest()?;
         let open = |policy: Policy| Worker::new(
             f.ledger.clone(),
-            Arc::new(crate::config::BreezCollectorConfig {
+            Arc::new(crate::config::ProjectCollectorConfig {
                 socket: "/run/lightning-goats-project-invoices.sock".into(),
                 peer_uid: 0,
             }),

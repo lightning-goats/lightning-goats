@@ -411,11 +411,11 @@ async fn breez_contact_claim_replays_without_feed_credit_or_duplicate_delivery()
         .unwrap()
         .unwrap();
     let request = invoice(&intent);
-    ledger.prepare_breez_invoice(intent.id, &serde_json::json!({
+    ledger.prepare_project_invoice(intent.id, &serde_json::json!({
         "purpose":"contact_fee", "amount_sat":100, "description_hash":intent.description_hash
     })).await.unwrap();
     ledger
-        .bind_breez_invoice(intent.id, &request.invoice, &request.payment_hash)
+        .bind_project_invoice(intent.id, &request.invoice, &request.payment_hash)
         .await
         .unwrap();
     assert!(
@@ -430,18 +430,18 @@ async fn breez_contact_claim_replays_without_feed_credit_or_duplicate_delivery()
     let id = intent.id.to_string();
     let digest = "cd".repeat(32);
     ledger
-        .accept_breez_contact_claim(&id, &request.payment_hash, &digest)
+        .accept_project_contact_claim(&id, &request.payment_hash, &digest)
         .await
         .unwrap();
     drop(ledger);
     let ledger = LedgerStore::connect(&url).await.unwrap();
     ledger
-        .accept_breez_contact_claim(&id, &request.payment_hash, &digest)
+        .accept_project_contact_claim(&id, &request.payment_hash, &digest)
         .await
         .unwrap();
     assert!(
         ledger
-            .accept_breez_contact_claim(&id, &request.payment_hash, &"de".repeat(32))
+            .accept_project_contact_claim(&id, &request.payment_hash, &"de".repeat(32))
             .await
             .is_err()
     );
@@ -461,12 +461,12 @@ async fn breez_cutover_keeps_interrupted_strike_contact_with_original_provider()
         .await
         .unwrap()
         .unwrap();
-    let collector = crate::config::BreezCollectorConfig {
+    let collector = crate::config::ProjectCollectorConfig {
         socket: dir.path().join("absent.sock"),
         peer_uid: 1001,
     };
     let status = ledger
-        .create_breez_contact_invoice(&collector, &intent, &capability)
+        .create_project_contact_invoice(&collector, &intent, &capability)
         .await
         .unwrap();
     assert_eq!(status.state, "issuing");

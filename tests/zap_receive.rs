@@ -14,7 +14,7 @@ use std::{
 };
 
 use lightning_goats::{
-    config::{BreezCollectorConfig, LightningAddressConfig, LnurlConfig, NostrConfig, ZapConfig},
+    config::{LightningAddressConfig, LnurlConfig, NostrConfig, ProjectCollectorConfig, ZapConfig},
     ledger::LedgerStore,
     lnurl::{LnurlService, LnurlServiceError},
     nostr::NakClient,
@@ -81,7 +81,7 @@ struct Fixture {
     database_url: String,
     ledger: LedgerStore,
     service: LnurlService,
-    collector: BreezCollectorConfig,
+    collector: ProjectCollectorConfig,
     provider: Provider,
     server: tokio::task::JoinHandle<()>,
     payee: String,
@@ -102,7 +102,7 @@ impl Fixture {
         let ledger = LedgerStore::connect(&database_url).await.unwrap();
         let socket = directory.path().join("project.sock");
         let listener = UnixListener::bind(&socket).unwrap();
-        let collector = BreezCollectorConfig {
+        let collector = ProjectCollectorConfig {
             socket,
             peer_uid: UnixStream::pair().unwrap().0.peer_cred().unwrap().uid(),
         };
@@ -171,7 +171,7 @@ impl Fixture {
             .execute(&db)
             .await?;
         db.close().await;
-        self.ledger.poll_breez_claim(&self.collector).await
+        self.ledger.poll_project_claim(&self.collector).await
     }
 
     async fn stored(&self, id: Uuid) -> Value {
@@ -592,7 +592,7 @@ async fn breez_callback_preserves_raw_zap_and_claim_recovery_queues_one_receipt(
     let f = Fixture::new(true).await;
     let socket = f.directory.path().join("breez.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    let collector = BreezCollectorConfig {
+    let collector = ProjectCollectorConfig {
         socket,
         peer_uid: UnixStream::pair().unwrap().0.peer_cred().unwrap().uid(),
     };
@@ -650,7 +650,7 @@ async fn breez_callback_preserves_raw_zap_and_claim_recovery_queues_one_receipt(
     assert_eq!(f.provider.calls.load(Ordering::SeqCst), 0);
     assert_eq!(f.ledger.feed_credit_sats().await.unwrap(), 0);
     let ledger = f.ledger.clone();
-    let recovery = tokio::spawn(async move { ledger.run_breez_claim_recovery(&collector).await });
+    let recovery = tokio::spawn(async move { ledger.run_project_claim_recovery(&collector).await });
     let receipt = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(job) = f.ledger.reserve_zap_receipt().await.unwrap() {

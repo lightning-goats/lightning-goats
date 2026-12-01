@@ -5,7 +5,9 @@ use super::{
     to_i64,
 };
 use crate::payout::cashu::{ExecutionRequest, ReplacementFence};
-use crate::payout::execution::{Lease, Limits, Record, Request, State};
+#[cfg(test)]
+use crate::payout::execution::Request;
+use crate::payout::execution::{Lease, Limits, Record, State};
 use anyhow::{Context, Result, bail};
 use sqlx::Row;
 use sqlx::{Sqlite, Transaction};
@@ -234,7 +236,7 @@ impl LedgerStore {
         policy: &crate::reward_funding::RewardPolicy,
         enabled: bool,
         nostr_enabled: bool,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &dyn crate::payout::custody_evidence::CustodyEvidence,
     ) -> Result<i64> {
         if !enabled || (request.nip57 && !nostr_enabled) {
             bail!("Cashu replacement execution disabled");
@@ -244,7 +246,8 @@ impl LedgerStore {
             .bind(request.reservation.id.to_string()).bind(&request.member).bind(original_id.to_string())
             .fetch_one(&self.pool).await?;
         let original: ExecutionRequest = serde_json::from_str(&raw)?;
-        let fence = crate::payout::cashu::replacement_fence(collector, &original)
+        let fence = collector
+            .replacement_fence(&original)
             .await?
             .context("original Cashu payout is not fenced by the collector")?;
         let observed_at = self
@@ -258,7 +261,8 @@ impl LedgerStore {
             .await?;
         // Persist the only permitted successor before telling custody about it.
         // An interrupted bind can only be retried with the same terms.
-        crate::payout::cashu::bind_replacement(collector, &original, request, &fence.digest()?)
+        collector
+            .bind_replacement(&original, request, &fence.digest()?)
             .await?;
         Ok(observed_at)
     }
@@ -270,7 +274,7 @@ impl LedgerStore {
         original_id: Uuid,
         candidate: &ExecutionRequest,
         collector_unreserved: bool,
-        collector: Option<&crate::config::BreezCollectorConfig>,
+        collector: Option<&dyn crate::payout::custody_evidence::CustodyEvidence>,
     ) -> Result<bool> {
         let expiry = candidate.validate()?;
         let id = candidate.disposition_id.to_string();
@@ -284,8 +288,7 @@ impl LedgerStore {
         .bind(&id).bind(&document).bind(original_id.to_string()).fetch_one(&self.pool).await?;
         // Give custody the last word without holding the core writer lock across IPC.
         let collector_fenced = if let (true, Some(collector)) = (known_claim, collector) {
-            crate::payout::cashu::retire_replacement_at_collector(collector, original_id, candidate)
-                .await?
+            collector.retire_replacement(original_id, candidate).await?
         } else {
             false
         };
@@ -510,6 +513,7 @@ impl LedgerStore {
         tx.commit().await?;
         Ok(state)
     }
+    #[cfg(test)]
     pub(crate) async fn claim_payout_execution(
         &self,
         request: &Request,
@@ -590,6 +594,7 @@ impl LedgerStore {
         })
     }
 }
+#[cfg(test)]
 async fn validate_scope(tx: &mut Transaction<'_, Sqlite>, request: &Request) -> Result<()> {
     let epoch: String =
         sqlx::query_scalar("SELECT stream_id FROM overlay_identity WHERE singleton=1")

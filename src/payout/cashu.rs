@@ -143,7 +143,7 @@ pub(crate) async fn fence_expired_payout(
 
 #[cfg(unix)]
 pub(crate) async fn replacement_fence(
-    collector: &crate::config::BreezCollectorConfig,
+    collector: &crate::config::ProjectCollectorConfig,
     original: &ExecutionRequest,
 ) -> Result<Option<ReplacementFence>> {
     let payload = serde_json::json!({
@@ -156,7 +156,7 @@ pub(crate) async fn replacement_fence(
 
 #[cfg(unix)]
 pub(crate) async fn bind_replacement(
-    collector: &crate::config::BreezCollectorConfig,
+    collector: &crate::config::ProjectCollectorConfig,
     original: &ExecutionRequest,
     replacement: &ExecutionRequest,
     fence_sha256: &str,
@@ -189,7 +189,7 @@ pub(crate) async fn bind_replacement(
 
 #[cfg(unix)]
 pub(crate) async fn retire_replacement_at_collector(
-    collector: &crate::config::BreezCollectorConfig,
+    collector: &crate::config::ProjectCollectorConfig,
     original_id: uuid::Uuid,
     candidate: &ExecutionRequest,
 ) -> Result<bool> {
@@ -353,7 +353,7 @@ async fn read_payout_fee(
 /// leaves the reservation outstanding, including after invoice expiry.
 #[cfg(unix)]
 pub async fn settled_fee(
-    collector: &crate::config::BreezCollectorConfig,
+    collector: &crate::config::ProjectCollectorConfig,
     claim: &ExecutionRequest,
 ) -> Result<Option<u64>> {
     claim.validate()?;

@@ -765,8 +765,8 @@ async fn both_checkout_rails_can_settle_once_against_the_same_remaining_amount()
     let terms = store.checkout_terms(id).await?.unwrap();
     assert_eq!(terms.amount_sats, 240);
     let hash = "ac".repeat(32);
-    store.bind_breez_invoice(id, "fixture", &hash).await?;
-    let collector = crate::config::BreezCollectorConfig {
+    store.bind_project_invoice(id, "fixture", &hash).await?;
+    let collector = crate::config::ProjectCollectorConfig {
         socket: dir.path().join("checkout.sock"),
         peer_uid: crate::private_ipc::uid()?,
     };
@@ -777,7 +777,7 @@ async fn both_checkout_rails_can_settle_once_against_the_same_remaining_amount()
         assert_eq!(request, json!({"claim_status":id}));
         crate::private_ipc::write(&mut socket,&json!({"request_id":id,"payment_hash":hash,"amount_sat":240,"proof_digest":"de".repeat(32)}),65536).await
     });
-    assert!(store.poll_breez_claim(&collector).await?);
+    assert!(store.poll_project_claim(&collector).await?);
     reply.await??;
     assert_eq!(store.feed_credit_sats().await?, 1000);
     let mut data = wire(&policy, 240).data().clone();
@@ -796,7 +796,7 @@ async fn both_checkout_rails_can_settle_once_against_the_same_remaining_amount()
             .await?,
         ack
     );
-    assert!(!reopened.poll_breez_claim(&collector).await?);
+    assert!(!reopened.poll_project_claim(&collector).await?);
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM ledger_entries WHERE address_user='cosmo' AND delta_sats=240",
     )

@@ -328,7 +328,7 @@ pub struct StrikeConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct LnurlConfig {
     #[serde(alias = "breez_collector")]
-    pub collector: Option<BreezCollectorConfig>,
+    pub collector: Option<ProjectCollectorConfig>,
     pub public_base_url: String,
     pub invoice_expiry_seconds: u64,
     #[serde(default)]
@@ -336,7 +336,7 @@ pub struct LnurlConfig {
 }
 
 impl LnurlConfig {
-    pub(crate) fn project_collector(&self) -> Result<&BreezCollectorConfig> {
+    pub(crate) fn project_collector(&self) -> Result<&ProjectCollectorConfig> {
         let collector = self
             .collector
             .as_ref()
@@ -350,12 +350,12 @@ impl LnurlConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct BreezCollectorConfig {
+pub struct ProjectCollectorConfig {
     pub socket: PathBuf,
     pub peer_uid: u32,
 }
 
-impl BreezCollectorConfig {
+impl ProjectCollectorConfig {
     pub(crate) fn validate(&self) -> Result<()> {
         const INVOICE_SOCKET: &str = "/run/lightning-goats-project-invoices.sock";
         crate::private_ipc::socket_path(&self.socket)?;
@@ -503,7 +503,7 @@ mod tests {
             lnurl: LnurlConfig {
                 public_base_url: "https://lightning-goats.com/".to_owned(),
                 invoice_expiry_seconds: 900,
-                collector: Some(BreezCollectorConfig {
+                collector: Some(ProjectCollectorConfig {
                     socket: "/run/lightning-goats-project-invoices.sock".into(),
                     peer_uid: 0,
                 }),
@@ -544,7 +544,7 @@ mod tests {
         config.lnurl.collector = None;
         assert!(config.validate().is_err());
         config.lnurl.invoice_expiry_seconds = 900;
-        config.lnurl.collector = Some(BreezCollectorConfig {
+        config.lnurl.collector = Some(ProjectCollectorConfig {
             socket: "/run/lightning-goats/project.sock".into(),
             peer_uid: 1001,
         });

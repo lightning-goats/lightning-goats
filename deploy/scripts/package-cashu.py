@@ -150,7 +150,7 @@ def identify_links(raw_map, messages, packages, sysroot, binary):
 def stage_binary(name, manifest, profile, temporary, stage, packages, sysroot):
     map_path = temporary / f'{name}.map'
     arguments = ['cargo', 'rustc', '--locked', '--offline', '--manifest-path', manifest,
-                 '--profile', profile, '--all-features', '--bin', name, '--message-format=json',
+                 '--profile', profile, '--bin', name, '--message-format=json',
                  '--', '-C', 'linker=cc', '-C', 'link-arg=-fuse-ld=bfd',
                  '-C', f'link-arg=-Wl,-Map,{map_path}']
     result = run(*arguments)
@@ -159,6 +159,8 @@ def stage_binary(name, manifest, profile, temporary, stage, packages, sysroot):
                and m['target']['kind'] == ['bin'] and m['target']['name'] == name and m['executable']]
     if len(targets) != 1:
         raise ValueError('expected exactly one linked executable from Cargo')
+    if 'legacy-strike-recovery' in targets[0]['features']:
+        raise ValueError('recovery features are excluded from the Cashu package')
     source = Path(targets[0]['executable'])
     binary = stage / name
     shutil.copyfile(source, binary)

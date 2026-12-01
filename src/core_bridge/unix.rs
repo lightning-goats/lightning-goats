@@ -25,7 +25,7 @@ use super::{
     AuthenticatedAllowance, AuthenticatedBatch, AuthenticatedFundingPage, AuthenticatedOutcome,
     AuthenticatedReservation, BridgeConfig, MAX_FRAME, Request, Response, Safety,
 };
-use crate::{config::RuntimeMode, ledger::LedgerStore};
+use crate::{config::RuntimeMode, ledger::LedgerStore, payout::custody_evidence::CustodyEvidence};
 
 pub fn self_credentials() -> Result<(u32, u32)> {
     let (one, _two) = UnixStream::pair()?;
@@ -40,11 +40,11 @@ pub struct Server {
     payout_peer_uid: Option<u32>,
     payout_execution_enabled: bool,
     payout_account_id: Option<uuid::Uuid>,
-    collector: Option<crate::config::BreezCollectorConfig>,
+    collector: Option<Arc<dyn CustodyEvidence>>,
 }
 
 struct Resources {
-    collector: Option<crate::config::BreezCollectorConfig>,
+    collector: Option<Arc<dyn CustodyEvidence>>,
     reads: Arc<Semaphore>,
     verification: Arc<Semaphore>,
     reader: Option<Arc<crate::payout::outcome::Reader>>,
@@ -83,7 +83,6 @@ impl Role {
                     | Request::ClaimCashuExecution { .. }
                     | Request::ClaimCashuReplacement { .. }
                     | Request::RetireCashuReplacement { .. }
-                    | Request::ClaimPayoutExecution { .. }
                     | Request::PayoutExecutionState { .. }
                     | Request::PayoutOutcome { .. }
                     | Request::PayoutOutcomeProgress { .. }
@@ -317,7 +316,7 @@ async fn serve_one(
         {
             let verified = match (
                 &packet.row.disposition,
-                &resources.collector,
+                resources.collector.as_deref(),
                 &resources.reader,
             ) {
                 (
@@ -491,7 +490,9 @@ async fn serve_one(
                 original_id,
                 request,
             } => {
-                if let (Some(policy), Some(collector)) = (reward_policy, &resources.collector) {
+                if let (Some(policy), Some(collector)) =
+                    (reward_policy, resources.collector.as_deref())
+                {
                     match ledger
                         .claim_cashu_replacement_execution(
                             &request,
@@ -523,7 +524,7 @@ async fn serve_one(
                         original_id,
                         &request,
                         collector_unreserved,
-                        resources.collector.as_ref(),
+                        resources.collector.as_deref(),
                     )
                     .await
                 {
@@ -534,23 +535,7 @@ async fn serve_one(
                     Err(_) => Response::Rejected,
                 }
             }
-            Request::ClaimPayoutExecution { request } => match ledger
-                .claim_payout_execution(
-                    &request,
-                    crate::payout::execution::Limits {
-                        policy: reward_policy,
-                        account: resources.account,
-                        enabled: payout_execution_enabled && mode.feeder_enabled(),
-                        nostr: mode.nostr_enabled(),
-                    },
-                )
-                .await
-            {
-                Ok(lease) => Response::PayoutExecutionClaim {
-                    lease: Box::new(lease),
-                },
-                Err(_) => Response::Rejected,
-            },
+            Request::ClaimPayoutExecution { .. } => Response::Rejected,
             Request::PayoutExecutionState {
                 expected_epoch,
                 reservation_id,
@@ -565,7 +550,7 @@ async fn serve_one(
                     crate::payout::execution::Limits {
                         policy: reward_policy,
                         account: resources.account,
-                        enabled: payout_execution_enabled && mode.feeder_enabled(),
+                        enabled: false,
                         nostr: mode.nostr_enabled(),
                     },
                 )
@@ -1419,8 +1404,9 @@ pub async fn run_optional_with_readers(
     ledger: LedgerStore,
     mode: RuntimeMode,
     reader: Option<crate::payout::outcome::Reader>,
-    collector: Option<crate::config::BreezCollectorConfig>,
+    collector: Option<crate::config::ProjectCollectorConfig>,
 ) {
+    let collector = collector.map(|config| Arc::new(config) as Arc<dyn CustodyEvidence>);
     let reader = reader.map(Arc::new);
     let Some(config) = config else {
         std::future::pending::<()>().await;

@@ -67,7 +67,7 @@ async fn contact_http_rejects_bad_admission_and_only_authoritative_fee_queues_pr
     let creates = Arc::new(AtomicUsize::new(0));
     let socket = directory.path().join("collector.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    let collector = lightning_goats::config::BreezCollectorConfig {
+    let collector = lightning_goats::config::ProjectCollectorConfig {
         socket,
         peer_uid: UnixStream::pair().unwrap().0.peer_cred().unwrap().uid(),
     };
@@ -200,12 +200,12 @@ async fn contact_http_rejects_bad_admission_and_only_authoritative_fee_queues_pr
             .execute(&db)
             .await
             .unwrap();
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         if !paid {
             assert!(ledger.reserve_contact_delivery().await.unwrap().is_none());
         }
     }
-    assert!(!ledger.poll_breez_claim(&collector).await.unwrap());
+    assert!(!ledger.poll_project_claim(&collector).await.unwrap());
     let result: serde_json::Value = request("/api/v1/contact/status", &status)
         .send()
         .await

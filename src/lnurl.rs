@@ -314,7 +314,7 @@ impl LnurlService {
                 intent["receipt_pubkey"] = json!(zap.receipt_signer());
                 intent["description_hash"] = json!(zap.description_hash());
             }
-            self.ledger.prepare_breez_invoice(id, &intent).await?;
+            self.ledger.prepare_project_invoice(id, &intent).await?;
             let invoice = self.project_invoice(request, None).await?;
             Ok(LnurlPayCallbackResponse {
                 pr: invoice,
@@ -371,7 +371,9 @@ impl LnurlService {
             &hex::encode(Sha256::digest(description.as_bytes())),
         )?;
         crate::bolt11::verify_issuance_expiry(&signed, self.invoice_expiry_seconds)?;
-        self.ledger.bind_breez_invoice(id, &invoice, &hash).await?;
+        self.ledger
+            .bind_project_invoice(id, &invoice, &hash)
+            .await?;
         Ok(invoice)
     }
 
@@ -418,7 +420,7 @@ mod tests {
             &LnurlConfig {
                 public_base_url: "https://lightning-goats.com/".to_owned(),
                 invoice_expiry_seconds: 900,
-                collector: Some(crate::config::BreezCollectorConfig {
+                collector: Some(crate::config::ProjectCollectorConfig {
                     socket: directory.path().join("project.sock"),
                     peer_uid: 1001,
                 }),
@@ -443,7 +445,7 @@ mod tests {
         let config = LnurlConfig {
             public_base_url: "https://lightning-goats.com/".into(),
             invoice_expiry_seconds: 900,
-            collector: Some(crate::config::BreezCollectorConfig {
+            collector: Some(crate::config::ProjectCollectorConfig {
                 socket: directory.path().join("collector.sock"),
                 peer_uid: 1001,
             }),

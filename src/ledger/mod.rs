@@ -1,7 +1,6 @@
 mod admission;
 mod checkout;
 pub(crate) use checkout::FeedingQuote;
-mod breez;
 #[cfg(unix)]
 mod cashu;
 #[cfg(unix)]
@@ -40,6 +39,7 @@ mod outbox;
 mod publication;
 pub use publication::{PublicationWork, RelayMetadataIntent};
 mod payout_execution;
+mod project_claim;
 mod reward_funding;
 mod reward_outcomes;
 mod reward_results;
@@ -200,7 +200,7 @@ impl LedgerStore {
                 terms_match,
                 "claimed project invoice conflicts with core terms"
             );
-            breez::retain_claim(&mut transaction, &payment.source_id, digest).await?;
+            project_claim::retain_claim(&mut transaction, &payment.source_id, digest).await?;
         }
         let contact_collision: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM private_contact_intents i JOIN strike_receive_requests r ON r.receive_request_id=i.receive_request_id WHERE r.payment_hash=lower(?)) OR EXISTS(SELECT 1 FROM breez_project_invoices WHERE payment_hash=lower(?) AND json_extract(intent,'$.purpose')='contact_fee') OR EXISTS(SELECT 1 FROM private_contact_fees WHERE ?='strike' AND receive_id=?)",

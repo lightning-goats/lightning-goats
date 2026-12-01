@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use lightning_goats::{
-    config::{BreezCollectorConfig, LightningAddressConfig, LnurlConfig},
+    config::{LightningAddressConfig, LnurlConfig, ProjectCollectorConfig},
     ledger::LedgerStore,
     lnurl::{LnurlService, LnurlServiceError},
 };
@@ -95,7 +95,7 @@ async fn service(state: CollectorFixture) -> (TempDir, LnurlService) {
     let socket = directory.path().join("project.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     tokio::spawn(serve_collector(listener, state));
-    let collector = BreezCollectorConfig {
+    let collector = ProjectCollectorConfig {
         socket,
         peer_uid: tokio::net::UnixStream::pair()
             .unwrap()

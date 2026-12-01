@@ -27,7 +27,7 @@ pub(super) async fn retain_claim(
 
 impl LedgerStore {
     /// Issue or recover the original project invoice for a reserved foreign-mint sweep.
-    pub async fn issue_breez_treasury_invoice(
+    pub async fn issue_project_treasury_invoice(
         &self,
         collector: &dyn InvoiceBackend,
         registration: &crate::cashu::receipt_authority::ReceiptPolicy,
@@ -92,7 +92,8 @@ impl LedgerStore {
             &digest,
         )?;
         crate::bolt11::verify_issuance_expiry(&signed, intent.invoice_expiry_seconds)?;
-        self.bind_breez_invoice(id, &invoice, &payment_hash).await?;
+        self.bind_project_invoice(id, &invoice, &payment_hash)
+            .await?;
         Ok(Issued {
             intent,
             receive_request_id: id,
@@ -102,7 +103,7 @@ impl LedgerStore {
     }
 
     /// Reconcile one due project invoice against its original collector claim.
-    pub async fn poll_breez_claim(&self, collector: &dyn InvoiceBackend) -> Result<bool> {
+    pub async fn poll_project_claim(&self, collector: &dyn InvoiceBackend) -> Result<bool> {
         let row = sqlx::query(
             "UPDATE breez_project_invoices SET next_poll=unixepoch()+30
              WHERE id=(SELECT i.id FROM breez_project_invoices i
@@ -150,7 +151,7 @@ impl LedgerStore {
                         crate::config::HOME_INVOICE_EXPIRY_SECONDS,
                         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?,
                     )?;
-                    self.bind_breez_invoice(id.parse()?, &reply.invoice, &reply.payment_hash)
+                    self.bind_project_invoice(id.parse()?, &reply.invoice, &reply.payment_hash)
                         .await?;
                 } else {
                     sqlx::query("UPDATE breez_project_invoices SET next_poll=unixepoch()+300 WHERE id=? AND invoice IS NULL")
@@ -204,7 +205,8 @@ impl LedgerStore {
                 return Ok(true);
             }
             if contact {
-                self.accept_breez_contact_claim(&id, &hash, &digest).await?;
+                self.accept_project_contact_claim(&id, &hash, &digest)
+                    .await?;
                 return Ok(true);
             }
             self.record_verified_payment(
@@ -237,9 +239,9 @@ impl LedgerStore {
         Ok(true)
     }
 
-    pub async fn run_breez_claim_recovery(&self, collector: &dyn InvoiceBackend) -> Result<()> {
+    pub async fn run_project_claim_recovery(&self, collector: &dyn InvoiceBackend) -> Result<()> {
         loop {
-            match self.poll_breez_claim(collector).await {
+            match self.poll_project_claim(collector).await {
                 Ok(true) => continue,
                 Err(_) => tracing::warn!("project mint claim reconciliation deferred"),
                 Ok(false) => {}
@@ -252,7 +254,7 @@ impl LedgerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::BreezCollectorConfig;
+    use crate::config::ProjectCollectorConfig;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -261,14 +263,14 @@ mod tests {
         let url = format!("sqlite://{}", dir.path().join("core.db").display());
         let ledger = LedgerStore::connect(&url).await.unwrap();
         let intent = crate::contact::tests::fixture();
-        let collector = BreezCollectorConfig {
+        let collector = ProjectCollectorConfig {
             socket: dir.path().join("collector.sock"),
             peer_uid: crate::private_ipc::uid().unwrap(),
         };
         let capability = "ab".repeat(32);
         assert!(
             ledger
-                .create_breez_contact_invoice(&collector, &intent, &capability)
+                .create_project_contact_invoice(&collector, &intent, &capability)
                 .await
                 .is_err()
         );
@@ -303,7 +305,7 @@ mod tests {
             .execute(&ledger.pool)
             .await
             .unwrap();
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         let status = ledger
             .contact_status(intent.id, &capability)
             .await
@@ -316,7 +318,7 @@ mod tests {
             .execute(&ledger.pool)
             .await
             .unwrap();
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         server.await.unwrap();
         let delivery = ledger.reserve_contact_delivery().await.unwrap().unwrap();
         assert_eq!(delivery.contact_id, intent.id);
@@ -360,7 +362,7 @@ mod tests {
         let hash = "ac".repeat(32);
         let description = "dexter fixture metadata";
         let terms = json!({"amount_sat":10,"user":"dexter","credit_pool":"herd","zap":false,"description":description});
-        ledger.prepare_breez_invoice(id, &terms).await.unwrap();
+        ledger.prepare_project_invoice(id, &terms).await.unwrap();
         // The collector issued the invoice and the original IPC reply was lost.
         // Restart after expiry. The only permissible recovery operation is lookup.
         drop(ledger);
@@ -379,7 +381,7 @@ mod tests {
         );
         let socket = directory.path().join("collector.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let collector = BreezCollectorConfig {
+        let collector = ProjectCollectorConfig {
             socket,
             peer_uid: crate::private_ipc::uid().unwrap(),
         };
@@ -403,26 +405,26 @@ mod tests {
                 crate::private_ipc::write(&mut connection,&json!({"request_id":id,"payment_hash":hash,"amount_sat":10,"proof_digest":collected.then(|| "de".repeat(32))}),65536).await.unwrap();
             }
         });
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         assert_eq!(ledger.feed_credit_sats().await.unwrap(), 0);
         sqlx::query("UPDATE breez_project_invoices SET next_poll=0")
             .execute(&ledger.pool)
             .await
             .unwrap();
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         assert_eq!(ledger.feed_credit_sats().await.unwrap(), 0);
         sqlx::query("UPDATE breez_project_invoices SET next_poll=0")
             .execute(&ledger.pool)
             .await
             .unwrap();
-        assert!(ledger.poll_breez_claim(&collector).await.unwrap());
+        assert!(ledger.poll_project_claim(&collector).await.unwrap());
         server.await.unwrap();
         let reopened = LedgerStore::connect(&url).await.unwrap();
         sqlx::query("UPDATE breez_project_invoices SET next_poll=0")
             .execute(&reopened.pool)
             .await
             .unwrap();
-        assert!(!reopened.poll_breez_claim(&collector).await.unwrap());
+        assert!(!reopened.poll_project_claim(&collector).await.unwrap());
         assert_eq!(reopened.feed_credit_sats().await.unwrap(), 10);
         let user: String =
             sqlx::query_scalar("SELECT address_user FROM settled_payments WHERE source='breez'")
@@ -589,7 +591,7 @@ mod tests {
                 .unwrap();
             let socket = directory.join("retirement-collector.sock");
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-            let collector = BreezCollectorConfig {
+            let collector = ProjectCollectorConfig {
                 socket,
                 peer_uid: crate::private_ipc::uid().unwrap(),
             };
@@ -638,7 +640,7 @@ mod tests {
             serve_retirement.await.unwrap();
             let socket = directory.join("replacement-collector.sock");
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-            let collector = BreezCollectorConfig {
+            let collector = ProjectCollectorConfig {
                 socket,
                 peer_uid: crate::private_ipc::uid().unwrap(),
             };
@@ -803,7 +805,7 @@ mod tests {
         };
         let socket = directory.join("payout-receipt.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let collector = BreezCollectorConfig {
+        let collector = ProjectCollectorConfig {
             socket,
             peer_uid: crate::private_ipc::uid().unwrap(),
         };

@@ -49,10 +49,10 @@ impl LedgerStore {
         self.commit_verified_outcome(&verified).await
     }
 
-    pub async fn reconcile_cashu_outcome(
+    pub(crate) async fn reconcile_cashu_outcome(
         &self,
         packet: &Packet,
-        collector: &crate::config::BreezCollectorConfig,
+        collector: &dyn crate::payout::custody_evidence::CustodyEvidence,
     ) -> Result<Progress> {
         packet.validate()?;
         let mut tx = self.pool.begin().await?;

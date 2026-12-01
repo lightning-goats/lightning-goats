@@ -4,6 +4,8 @@
 pub(crate) mod backend;
 pub mod cashu;
 pub mod cost_recovery;
+#[cfg(unix)]
+pub(crate) mod custody_evidence;
 pub mod execution;
 pub mod funding;
 pub mod inclusive_fees;

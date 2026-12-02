@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Lightning Goats is currently a single-operator Phase 1 deployment. Security fixes are applied to:
+Lightning Goats is currently a single-operator deployment. Security fixes are applied to:
 
 - the current `main` branch; and
 - the most recent tagged production release.
@@ -16,22 +16,29 @@ Please do **not** open a public issue for a suspected vulnerability.
 Use GitHub Private Vulnerability Reporting for this repository when available. Include:
 
 - affected commit/tag;
-- affected component (`lightning-goatsd`, `lightning-goatsctl`, deployment assets, overlay protocol, CLN/OpenHAB/Nostr integration);
+- affected component (`lightning-goatsd`, `lightning-goatsctl`, deployment assets, overlay protocol, Cashu/OpenHAB/Nostr integration);
 - reproduction steps or a proof of concept;
 - security impact;
 - any suggested mitigation.
 
 ## Security boundaries
 
-Phase 1 is intentionally least-privilege:
+- HOME runs the receiver, core ledger, project Cashu mint, custody and payout
+  workers, signers, and feeder gateway. The VPS proxies approved public routes.
+- Lightning Address callbacks and Cashu intake make bounded payment requests.
+  A mint-verified settlement and its ledger credit commit in one transaction.
+  The receiver does not hold the reserve provider credential or an unrestricted
+  wallet or OpenHAB credential. Historical payment records remain auditable.
+- The reserve backend is isolated behind the mint. Custody and payout operations
+  use separate runtime identities and authenticated private interfaces.
+- Project Nostr signing is delegated to purpose-limited NIP-46 clients and
+  brokers. Retries preserve signed events and their relay acknowledgments.
+- The feeder gateway holds the dedicated OpenHAB credential. It restricts
+  dispatch to correlated requests with durable identities and leaves final
+  actuation and safety controls with the HOME owner.
+- Public proxies expose explicit payment, discovery, site and presentation
+  routes. Private mint and feeder routes use separate HOME ingress controls.
+  Canary configurations use fixture state and a harmless test rule.
 
-- `lightning-goatsd` observes Core Lightning through a restricted CLNRest rune and has no Lightning spend authority;
-- the daemon must not receive the unrestricted `lightning-rpc` socket;
-- project Nostr signing is delegated to a NIP-46 bunker;
-- canary mode receives no NIP-46 client credential and must point only at a harmless OpenHAB test rule;
-- the public HTTP/WebSocket API is read-only;
-- manual feeder activation remains outside the application in OpenHAB;
-- LNbits is not a runtime or accounting dependency after cutover;
-- all public Internet traffic terminates at nginx; application listeners are loopback-only.
-
-A report that demonstrates a path across one of these boundaries is considered high priority.
+Report any path that crosses these boundaries, with the affected release and
+the authority gained.

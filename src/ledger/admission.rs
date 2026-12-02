@@ -46,7 +46,7 @@ impl LedgerStore {
         .fetch_one(&mut *tx)
         .await?;
         let recently_issued: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM strike_receive_requests WHERE created_at>unixepoch()-86400) + (SELECT COUNT(*) FROM breez_project_invoices WHERE created_at>unixepoch()-86400)",
+            "SELECT COUNT(*) FROM breez_project_invoices WHERE created_at>unixepoch()-86400",
         )
         .fetch_one(&mut *tx)
         .await?;
@@ -193,8 +193,11 @@ mod tests {
             ledger.finish_invoice_admission(id).await.unwrap();
         }
         sqlx::query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO strike_receive_requests(receive_request_id,address_user,credit_pool,amount_msat,description_hash,payment_hash,invoice) SELECT 'synthetic:'||x,'herd','herd',1000,printf('%064x',0),printf('%064x',x),'fixture:'||x FROM n").execute(&ledger.pool).await.unwrap();
+        let admitted = other.reserve_invoice().await.unwrap().unwrap();
+        other.finish_invoice_admission(admitted).await.unwrap();
+        sqlx::query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO breez_project_invoices(id,intent) SELECT 'synthetic-mint:'||x,'{}' FROM n").execute(&ledger.pool).await.unwrap();
         assert!(other.reserve_invoice().await.unwrap().is_none());
-        sqlx::query("UPDATE strike_receive_requests SET created_at=unixepoch()-86401")
+        sqlx::query("UPDATE breez_project_invoices SET created_at=unixepoch()-86401")
             .execute(&ledger.pool)
             .await
             .unwrap();

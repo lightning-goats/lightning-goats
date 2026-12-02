@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 use uuid::Uuid;
 
+// Relay-list copies are advisory. Unavailable relays must eventually stop
+// writing failures to the same journal used for payment accounting.
+const MAX_RELAY_LIST_ATTEMPTS: u64 = 8;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Plan {
     event_id: String,
@@ -331,13 +335,31 @@ impl LedgerStore {
         let mut work = None;
         for (key @ (event_id, relay), route, _) in candidates {
             // Point lookup, including suppression, before any publication lease.
-            let outbox: Option<(String, bool)> = sqlx::query_as("SELECT o.signed_event_json, COALESCE(o.published_at<=? AND CASE WHEN json_valid(o.signed_event_json) THEN json_extract(o.signed_event_json,'$.kind')=1 ELSE 0 END,0) FROM message_outbox o WHERE o.event_id=? AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)")
-                .bind(now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS))
-                .bind(event_id).fetch_optional(&self.pool).await?;
-            let Some((signed_json, fanout_expired)) = outbox else {
+            let outbox: Option<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
+                "SELECT o.signed_event_json,o.published_at,
+                 CASE WHEN json_valid(o.signed_event_json)
+                   THEN CASE json_extract(o.signed_event_json,'$.kind')
+                     WHEN 1 THEN 1 WHEN 10002 THEN 10002 END
+                 END
+                 FROM message_outbox o WHERE o.event_id=?
+                 AND NOT EXISTS(SELECT 1 FROM message_outbox_suppressions s WHERE s.event_id=o.event_id)",
+            )
+            .bind(event_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some((signed_json, published_at, kind)) = outbox else {
                 continue;
             };
-            if fanout_expired {
+            let note_fanout_expired = kind == Some(1)
+                && published_at.is_some_and(|published_at| {
+                    published_at <= now.saturating_sub(crate::relay_routing::NOTE_FANOUT_SECONDS)
+                });
+            let relay_list_exhausted = kind == Some(10002)
+                && route
+                    .attempt
+                    .as_ref()
+                    .is_some_and(|attempt| attempt.attempt >= MAX_RELAY_LIST_ATTEMPTS);
+            if note_fanout_expired || relay_list_exhausted {
                 expired.push(key.clone());
                 continue;
             }
@@ -797,6 +819,46 @@ impl LedgerStore {
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
+    #[tokio::test]
+    async fn exhausted_relay_list_route_stays_retired_after_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", root.path().join("core.db").display());
+        let db = LedgerStore::connect(&url).await.unwrap();
+        let signed = crate::nostr_event::VerifiedEvent::verify(crate::nostr_event::test_event(
+            1,
+            10002,
+            100,
+            "",
+            vec![],
+        ))
+        .unwrap();
+        let failed = "wss://offline.example/".to_owned();
+        let healthy = "wss://another.example/".to_owned();
+        db.route_relay_metadata(&signed, std::slice::from_ref(&failed))
+            .await
+            .unwrap();
+        let mut now = 100;
+        for _ in 0..MAX_RELAY_LIST_ATTEMPTS {
+            let job = db.reserve_publication(now).await.unwrap().unwrap();
+            assert_eq!(job.relay, failed);
+            db.finish_publication(&job, false, now).await.unwrap();
+            now += 300;
+        }
+        drop(db);
+
+        let db = LedgerStore::connect(&url).await.unwrap();
+        assert!(db.reserve_publication(now).await.unwrap().is_none());
+        assert!(db.unplanned_publication().await.unwrap().is_none());
+        db.route_relay_metadata(&signed, &[failed, healthy.clone()])
+            .await
+            .unwrap();
+        let job = db.reserve_publication(now).await.unwrap().unwrap();
+        assert_eq!(job.relay, healthy);
+        assert_eq!(job.event_id, signed.event().id);
+        db.finish_publication(&job, true, now).await.unwrap();
+        assert!(db.reserve_publication(now + 300).await.unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn frozen_metadata_and_additive_routes_recover_without_new_signatures_or_paid_effects() {
         let root = tempfile::tempdir().unwrap();

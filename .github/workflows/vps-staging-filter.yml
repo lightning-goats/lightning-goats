@@ -22,7 +22,7 @@ jobs:
           sudo unshare --net -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin python3 -B deploy/nftables/test-vps-staging-client.py > "$RUNNER_TEMP/VPS-STAGING-TCP.json"
           python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["scope"].startswith("isolated veth TCP")' "$RUNNER_TEMP/VPS-STAGING-TCP.json"
           cat "$RUNNER_TEMP/VPS-STAGING-TCP.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vps-staging-filter-${{ github.sha }}
           path: ${{ runner.temp }}/VPS-STAGING-TCP.json

@@ -69,7 +69,7 @@ jobs:
           sudo unshare --net -- python3 -B deploy/scripts/rehearse-bunker-systemd.py "$RUNNER_TEMP/nak" > "$RUNNER_TEMP/BUNKER-SYSTEMD.json"
           python3 -c 'import json,sys; value=json.load(open(sys.argv[1])); assert value["restart_signing"] == "pass" and value["corrupt_credential"] == "rejected before exec, status 243"' "$RUNNER_TEMP/BUNKER-SYSTEMD.json"
           cat "$RUNNER_TEMP/BUNKER-SYSTEMD.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: real-nak-${{ github.sha }}
           path: |
@@ -125,7 +125,7 @@ jobs:
           host_namespace=$(readlink /proc/self/ns/net)
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$1" -- python3 -I -S -B "$2" --stock "$3" --candidate "$4" --candidate-sha256 "$5" --host-network-namespace "$6"' sh \
             "$(id -un)" "$GITHUB_WORKSPACE/tools/cashu-nak-bunker/test_wire.py" "$stock" "$scoped/nak-cashu-bunker" "$digest" "$host_namespace" | tee "$scoped/TEST-WIRE.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cashu-bunker-scope-${{ github.sha }}
           path: |

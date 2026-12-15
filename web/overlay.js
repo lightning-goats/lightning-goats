@@ -436,22 +436,23 @@
     function renderFeedingBanner() {
         const banner = el("feeding-state");
         banner.dataset.state = availability;
-        banner.hidden = availability === "ready" || (feeding && availability === "pending");
+        // Unknown means the display has no current status. Keep the control state distinct.
+        banner.hidden = availability === "unknown" || availability === "ready" || (feeding && availability === "pending");
+        if (availability === "unknown") banner.removeAttribute("title");
         el("feeding-state-label").textContent = availability === "paused" ? "⏸ Feeder Paused"
-            : availability === "unknown" ? "⏸ Feeder Paused · status unavailable"
             : availability === "pending" ? "Feeding pending confirmation" : "";
         const queued = queuedFeedings();
         let note = queued ? `${queued} feeding${queued === 1 ? "" : "s"} queued to run when feeding resumes.`
             : "0 feedings queued.";
         if (awaitingConfirmation) note += " An earlier feeding is awaiting confirmation.";
-        el("feeding-queue").textContent = availability === "ready" ? "" : note;
+        el("feeding-queue").textContent = banner.hidden ? "" : note;
     }
     function setFeedingState(state) { availability = state; renderFeedingBanner(); }
     async function status() {
         const revision = feedStateRevision;
         try {
             const data = await readJson("/api/v1/status");
-            if (!["shadow", "canary", "active"].includes(data.mode)) return;
+            if (!["shadow", "canary", "active"].includes(data.mode)) return setFeedingState("unknown");
             statusTime = Date.now();
             if (revision === feedStateRevision) awaitingConfirmation = typeof data.unresolved_feed_attempt === "string";
             const paused = data.mode === "shadow" || !data.gateway_reachable || data.remote_feeding_enabled !== true || data.feeder_override_active !== false;

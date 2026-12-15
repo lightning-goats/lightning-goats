@@ -154,12 +154,16 @@ local override before dispatch; switch changes never fabricate a confirmation or
 discard credit. Any existing ambiguity blocks new physical UUIDs. The helper
 sends no feeder POST and never restores an older financial database on failure.
 
-The connected overlay no longer displays “Live ledger”; connection failures still
-remain visible. The availability display polls the gateway-backed public status
-every ten seconds. Override/local-disable/paused mode shows a prominent centered
-**“⏸ Feeder Paused”** banner; unknown state also shows a paused warning. When the
-operator's override is OFF and the gateway/remote gate permit feeding, the pause
-banner disappears. No home switch is mirrored by writing back from the browser.
+The overlay checks public status every ten seconds. At startup and whenever the
+status check fails or expires, the overlay hides the pause banner and queue text.
+The next successful check restores the appropriate display. The ledger connection
+indicator and credit remain independent of this check.
+
+A status response reporting shadow mode, a gateway outage, disabled remote
+feeding or an active override still shows **“⏸ Feeder Paused”**. A pending feed
+can still show its own confirmation message. The overlay never writes back to
+a home switch. Refresh an open OBS browser source once after updating the files.
+
 Seventeen mocked browser tests passed after this update, including the visible
 ON/OFF behavior and unchanged credit. A real feed/completion observation remains
 separate from arming the paused service.

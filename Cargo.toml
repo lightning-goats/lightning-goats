@@ -3,7 +3,7 @@ name = "lightning-goats"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
+license-file = "LICENSE"
 description = "Standalone Lightning Goats payment accounting and feeder automation service"
 
 [[bin]]

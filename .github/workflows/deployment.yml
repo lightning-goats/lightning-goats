@@ -105,7 +105,7 @@ jobs:
           cp "$RUNNER_TEMP/inclusive-fee-legacy/TEST-ONLY-schema8-statectl" "$RUNNER_TEMP/inclusive-fee-legacy/SOURCE-COMMIT" "$RUNNER_TEMP/inclusive-fee-legacy/SHA256SUMS" "$RUNNER_TEMP/cyberherd-test-only/inclusive-fee-legacy/"
           (cd "$RUNNER_TEMP/cyberherd-test-only" && sha256sum inclusive-fee-legacy/TEST-ONLY-schema8-statectl inclusive-fee-legacy/SOURCE-COMMIT inclusive-fee-legacy/SHA256SUMS >> SHA256SUMS)
       - name: Retain test-only installation fixture
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cyberherd-test-only-${{ github.sha }}
           path: ${{ runner.temp }}/cyberherd-test-only/
@@ -127,7 +127,7 @@ jobs:
           (cd "$RUNNER_TEMP/cyberherd-review" && sha256sum --check SHA256SUMS)
           python3 deploy/scripts/verify-cyberherd-package.py "$RUNNER_TEMP/cyberherd-review/cyberherd-review-x86_64-linux-gnu.tar.gz" "$GITHUB_SHA"
       - name: Retain CyberHerd review archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cyberherd-review-${{ github.sha }}
           path: ${{ runner.temp }}/cyberherd-review/
@@ -147,7 +147,7 @@ jobs:
           sudo unshare --net -- python3 deploy/scripts/rehearse-install.py "$RUNNER_TEMP/package-smoke/lightning-goats-smoke-x86_64-linux-gnu.tar.gz" "$GITHUB_SHA" > "$RUNNER_TEMP/package-smoke/INSTALL-REHEARSAL.json"
           (cd "$RUNNER_TEMP/package-smoke" && sha256sum INSTALL-REHEARSAL.json >> SHA256SUMS)
       - name: Retain the tested package for staging review
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: staging-package-${{ github.sha }}
           path: ${{ runner.temp }}/package-smoke/
@@ -186,7 +186,7 @@ jobs:
           python3 deploy/scripts/package-cashu.py build "$RUNNER_TEMP/cashu-review"
           (cd "$RUNNER_TEMP/cashu-review" && sha256sum --check SHA256SUMS)
           python3 deploy/scripts/package-cashu.py verify "$RUNNER_TEMP/cashu-review/"*.tar.gz "$GITHUB_SHA"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cashu-review-${{ github.sha }}
           path: ${{ runner.temp }}/cashu-review/
@@ -235,7 +235,7 @@ jobs:
             --signer-cli "$fixture/lightning-goats-cashu-signerd" --signer-sha256 "$(sha256sum "$fixture/lightning-goats-cashu-signerd" | cut -d ' ' -f 1)" \
             --systemd-package "$archive" "$GITHUB_SHA" "$checksum" | tee "$RUNNER_TEMP/CASHU-SYSTEMD.json"
           (cd "$RUNNER_TEMP" && sha256sum CASHU-SYSTEMD.json CASHU-CREDENTIAL-STORE.json CASHU-EGRESS.json > CASHU-SYSTEMD-SHA256SUMS)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cashu-systemd-${{ github.sha }}
           path: |
@@ -311,7 +311,7 @@ jobs:
           sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID unshare --net -- python3 -B deploy/scripts/rehearse-cyberherd-boundaries.py --disposable-ci-host > "$RUNNER_TEMP/CYBERHERD-BOUNDARIES.json"
           (cd "$RUNNER_TEMP" && sha256sum CYBERHERD-BOUNDARIES.json >> SYSTEMD-SHA256SUMS)
       - name: Retain systemd acceptance evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: staging-systemd-${{ github.sha }}
           path: |

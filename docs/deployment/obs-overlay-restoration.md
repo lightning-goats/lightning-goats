@@ -1,5 +1,35 @@
 # OBS overlay restoration — 2026-11-08
 
+## Android TV and OBS
+
+[Lightning Goats Stream](https://github.com/lightning-goats/lightning-goats-stream)
+loads the HOME copy of `/overlay.html` in a transparent WebView over the
+camera. Configure the private URL in the station profile. Keep the native
+1920 × 1080 canvas and omit `?fit=1`. The Shield composites the page and
+video at a shared 30 Hz target. Keep browser controls, test graphics and
+operator data out of the page. Check a private preview for moving text,
+uncropped QR codes and visible camera video before going live.
+
+The [station guide](https://github.com/lightning-goats/lightning-goats-stream/blob/main/docs/station.md)
+covers pairing and rollback. LG1 relays the encoded program to YouTube and
+zap.stream. HOME monitors the stream and signs the announcement and goal.
+The OBS Browser Source instructions below remain available for fallback.
+Stop the current sender and check both destinations before switching.
+
+### Public playback checks
+
+During an authorized broadcast, check the website's YouTube player and
+Nostr live status independently. The player follows the channel. For a
+provider-authored kind 30311 event, [the page](../../web/index.html)
+requires the event ID and address to match a fresh trusted stream target
+from `/api/v1/cyberherd`. A host tag alone is insufficient. If YouTube
+plays while Nostr looks offline, compare that target with the current
+zap.stream event and check [provider authentication](../../src/cyberherd/targets.rs).
+Check that the linked goal matches the trusted kind 9041 target.
+After stopping, confirm the site returns to offline and the goal retires.
+
+## OBS Browser Source
+
 The operator supplied the existing live HTML as the visual/behavioral reference.
 The replacement is `https://lightning-goats.com/overlay.html`; configure an OBS
 Browser Source at **1920 × 1080**, with a transparent background. The document

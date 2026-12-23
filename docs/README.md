@@ -132,6 +132,9 @@ confirmed-feeding plans before obtaining bounded core reservations.
 The [mint payment cutover runbook](deployment/mint-payment-boundary-cutover.md) records the production receiver and historical reconciliation inventory.
 The operator-supplied OBS layout and its current data/QR contracts are documented
 in [`deployment/obs-overlay-restoration.md`](deployment/obs-overlay-restoration.md).
+
+For Shield broadcasts, see [Android TV setup and public playback checks](deployment/obs-overlay-restoration.md#android-tv-and-obs).
+
 Local CLI grants and the 10-sat message threshold are documented in
 [`deployment/operator-credits.md`](deployment/operator-credits.md).
 Paused credit retention, queued-feed messaging and confirmation-only debits are

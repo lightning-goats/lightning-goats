@@ -101,13 +101,16 @@ class IndexBrowserTests(unittest.TestCase):
             route.fulfill(content_type="text/javascript", body=NATIVE if self.native else MOCK)
         elif path == "/vendor/nostr-login.js":
             route.fulfill(content_type="text/javascript", body="")
+        elif path in {"/.well-known/lnurlp/" + goat for goat in ("cosmo", "dexter", "newton", "nova", "rowan")}:
+            route.fulfill(json={"tag": "payRequest", "minSendable": 1000, "maxSendable": 1000000000,
+                                "callback": ORIGIN + "/lnurlp/" + path.split("/")[-1] + "/callback"})
         elif path == "/.well-known/lnurlp/herd":
             issuer = self.page.evaluate("window.fixtureIssuer || 'a'.repeat(64)")
             route.fulfill(content_type="application/json", body=json.dumps({
                 "tag": "payRequest", "callback": ORIGIN + "/lnurlp/herd/callback",
                 "minSendable": 1000, "maxSendable": 1000000000,
                 "allowsNostr": True, "nostrPubkey": issuer}))
-        elif path == "/lnurlp/herd/callback":
+        elif path.startswith("/lnurlp/") and path.endswith("/callback"):
             self.invoices.append(route.request.url)
             route.fulfill(content_type="application/json", body=json.dumps({"pr": INVOICE}))
         elif path == "/api/v1/status":
@@ -152,6 +155,68 @@ class IndexBrowserTests(unittest.TestCase):
             self.assertGreater(box["width"], box["height"])
             self.assertEqual(photo.evaluate("el => getComputedStyle(el).borderRadius"), "14px")
         self.assertFalse(self.invoices or self.cashu_requests or self.errors)
+
+    def test_goat_webln_routes_every_address_and_requires_explicit_payment(self):
+        self.open()
+        self.page.evaluate("""() => {
+            window.calls = [];
+            window.webln = {async enable(){calls.push("enable")},
+                async sendPayment(invoice){calls.push(invoice);return {preimage:"fixture"}}};
+        }""")
+        for n, goat in enumerate(("cosmo", "dexter", "newton", "nova", "rowan")):
+            link = self.page.locator(f'.goat-address:has-text("{goat}@")')
+            link.scroll_into_view_if_needed()
+            link.locator("img").evaluate("img => img.decode()")
+            (link.locator("img") if n % 2 else link.locator("bdi")).click()
+            self.assertEqual(self.page.locator("#goatPayAddress").inner_text(), goat + "@lightning-goats.com")
+            self.assertEqual(self.page.locator("#goatPay a").get_attribute("href"), link.get_attribute("href"))
+            self.assertEqual(len(self.invoices), n)
+            self.assertEqual(self.page.evaluate("calls"), ["enable", INVOICE] * n)
+            self.page.locator("#goatPayAmount").fill("1")
+            self.page.locator("#goatPay [type=submit]").click()
+            self.page.get_by_text("Wallet reports payment sent.", exact=False).wait_for()
+            self.assertEqual(self.invoices[-1], ORIGIN + "/lnurlp/" + goat + "/callback?amount=1000")
+            self.assertEqual(self.page.evaluate("calls"), ["enable", INVOICE] * (n + 1))
+            self.assertTrue(self.page.locator("#goatPay [type=submit]").is_disabled())
+            self.page.keyboard.press("Escape")
+        self.assertFalse(self.errors)
+
+    def test_goat_without_webln_leaves_wallet_link_to_browser(self):
+        self.open()
+        untouched = self.page.locator(".goat-address").first.evaluate("""link => {
+            let fallback;
+            document.addEventListener("click", e => {
+                fallback = !e.defaultPrevented && link.href.startsWith("lightning:LNURL1");
+                e.preventDefault();
+            }, {once:true});
+            link.click();
+            return fallback;
+        }""")
+        self.assertTrue(untouched)
+        self.assertFalse(self.page.locator("#goatPay").is_visible())
+        self.assertFalse(self.invoices or self.errors)
+
+    def test_goat_alby_refusal_and_uncertain_retry(self):
+        self.open()
+        self.page.evaluate("""() => {
+            window.alby = {webln:{async enable(){throw Error("refused")},
+                async sendPayment(){throw Error("unknown")}}};
+        }""")
+        self.page.locator('.goat-address:has-text("nova@")').click()
+        self.page.locator("#goatPayAmount").fill("37")
+        pay = self.page.locator("#goatPay [type=submit]")
+        pay.click()
+        self.page.get_by_text("Payment could not start.", exact=False).wait_for()
+        self.assertEqual(self.invoices, [])
+        self.page.evaluate("() => {alby.webln.enable = async () => {}}")
+        pay.click()
+        self.page.get_by_text("Retry same invoice").wait_for()
+        self.assertEqual(self.page.locator("#goatPay a").get_attribute("href"), "lightning:" + INVOICE)
+        self.page.evaluate("() => {alby.webln.sendPayment = async () => ({preimage:'fixture'})}")
+        pay.click()
+        self.page.get_by_text("Wallet reports payment sent.", exact=False).wait_for()
+        self.assertEqual(self.invoices, [ORIGIN + "/lnurlp/nova/callback?amount=37000"])
+        self.assertFalse(self.errors)
 
     def test_goat_lightning_codes_match_portraits_and_wallet_links(self):
         self.open()

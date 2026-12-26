@@ -633,6 +633,11 @@
         .goats .goat-address img {display:block;width:min(100%,10rem);aspect-ratio:1;border-radius:8px;background:white;image-rendering:pixelated;margin:10px auto}
         .goat-score {display:block;font-weight:650;font-size:.93rem;font-variant-numeric:tabular-nums;color:#ffce43;line-height:1.5}
         #scoreInfo {margin:0 0 18px;font-size:.86rem;color:#c4c6c3}
+        #goatPay {width:min(92vw,24rem);padding:1.4rem;border:1px solid #605743;border-radius:16px;background:#20211f;color:white}
+        #goatPay a:not([hidden]) {display:block;text-align:center;margin-top:1rem}
+        #goatPay::backdrop {background:#000b}
+        #goatPayAddress {color:#ffce43;overflow-wrap:anywhere}
+        #goatPayStatus {margin:1rem 0;font-size:.94rem}
         #goatQrHint {margin:12px 0 0;color:#c4c6c3;font-size:.92rem}
         @media(max-width:860px) {
             .goats.has-addresses figure {flex-basis:calc((100% - 20px) / 3)}
@@ -888,6 +893,20 @@
                 <figure><span><img loading="lazy" width="84" height="84" src="/images/rowan.png" decoding="async" alt="Rowan the goat"></span><figcaption>Rowan</figcaption></figure>
             </div>
             <p id="scoreInfo" hidden></p>
+            <dialog id="goatPay" aria-labelledby="goatPayTitle" aria-describedby="goatPayAddress">
+                <form>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <h2 class="h5 m-0" id="goatPayTitle">Feed the herd</h2>
+                        <button type="button" class="btn-close btn-close-white" aria-label="Close"></button>
+                    </div>
+                    <p id="goatPayAddress" class="mt-2"></p>
+                    <label class="form-label" for="goatPayAmount">Amount in sats</label>
+                    <input class="form-control" id="goatPayAmount" type="number" inputmode="numeric" required min="1" step="1" max="1000000" autofocus>
+                    <p id="goatPayStatus" role="status"></p>
+                    <button class="btn btn-warning w-100" type="submit">Pay with WebLN</button>
+                    <a class="link-warning">Open external wallet</a>
+                </form>
+            </dialog>
             <h2 class="h5 fw-bold mt-4">Watching and feeding the goats</h2>
             <details id="watching"><summary>When can I watch the live goat cam?</summary>
                 <p>Lightning Goats broadcasts during daylight hours. Press play above to watch Cosmo, Dexter, Newton, Nova and Rowan. If the camera is offline, browse <a class="link-warning" href="https://www.youtube.com/@lightning-goats/streams">past broadcasts on YouTube</a>.</p>
@@ -1173,6 +1192,54 @@
             const herd = document.querySelector("#herd .goats");
             herd.classList.add("has-addresses");
             document.getElementById("goatQrHint").hidden = false;
+            const dialog = document.getElementById("goatPay");
+            const amount = document.getElementById("goatPayAmount");
+            const status = document.getElementById("goatPayStatus");
+            const submit = dialog.querySelector('[type="submit"]');
+            const external = dialog.querySelector("a");
+            const uncertain = new Map();
+            let recipient, busy = false;
+            dialog.querySelector("button").addEventListener("click", () => dialog.close());
+            function updatePayment() {
+                const prior = uncertain.get(recipient + ":" + amount.value);
+                status.textContent = prior
+                    ? "Check your wallet before retrying. This uses the same invoice."
+                    : "Choose an amount, then confirm in your wallet.";
+                external.href = prior ? "lightning:" + prior : recipientLink;
+                submit.textContent = prior ? "Retry same invoice" : "Pay with WebLN";
+            }
+            let recipientLink;
+            amount.addEventListener("input", updatePayment);
+            dialog.querySelector("form").addEventListener("submit", async event => {
+                event.preventDefault();
+                if (busy || submit.disabled || window.LightningGoatsSite?.paymentsEnabled !== true) return;
+                const sats = Number(amount.value);
+                if (!/^[1-9][0-9]*$/.test(amount.value) || sats > 1_000_000) {
+                    status.textContent = "Enter 1 to 1,000,000 whole sats.";
+                    return;
+                }
+                const key = recipient + ":" + sats;
+                busy = amount.disabled = submit.disabled = external.hidden = true;
+                try {
+                    const wallet = window.LightningGoatsPayment.wallet();
+                    status.textContent = "Waiting for your wallet…";
+                    await wallet.enable();
+                    const invoice = uncertain.get(key) || await window.LightningGoatsPayment.createInvoice(recipient, sats);
+                    uncertain.set(key, invoice);
+                    status.textContent = "Confirm the payment in your wallet…";
+                    const result = await wallet.sendPayment(invoice);
+                    if (!result?.preimage) throw new Error("Unconfirmed payment");
+                    uncertain.delete(key);
+                    status.textContent = "Wallet reports payment sent. Your goat’s score updates after settlement.";
+                    submit.textContent = "Sent";
+                } catch {
+                    updatePayment();
+                    if (!uncertain.has(key)) status.textContent = "Payment could not start. Try again or open your external wallet.";
+                    amount.disabled = submit.disabled = external.hidden = false;
+                } finally {
+                    busy = false;
+                }
+            });
             const scores = new Map();
             for (const caption of herd.querySelectorAll("figcaption")) {
                 const goat = caption.textContent.trim().toLowerCase();
@@ -1183,6 +1250,20 @@
                 link.className = "goat-address";
                 link.href = "lightning:" + payload;
                 link.setAttribute("aria-label", "Open " + address + " in a Lightning wallet");
+                link.addEventListener("click", event => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+                        !dialog.showModal || !window.LightningGoatsPayment?.wallet()) return;
+                    event.preventDefault();
+                    if (!busy) {
+                        recipient = goat;
+                        recipientLink = link.href;
+                        document.getElementById("goatPayAddress").textContent = address;
+                        amount.value = "";
+                        amount.disabled = submit.disabled = external.hidden = false;
+                        updatePayment();
+                    }
+                    dialog.showModal();
+                });
                 const image = new Image();
                 image.alt = "Lightning QR code for " + address;
                 image.loading = "lazy";

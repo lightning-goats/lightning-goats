@@ -624,6 +624,22 @@
         #toggleChat {display:none}
         #herd {margin-top:28px;padding-top:24px;border-top:1px solid #333}
         .goats {margin:18px 0 22px;gap:10px}
+        .goats.has-addresses {flex-wrap:wrap;justify-content:center;align-items:start;row-gap:26px}
+        .goats.has-addresses figure {flex:0 0 calc((100% - 40px) / 5);min-width:0}
+        .goats.has-addresses figcaption {width:100%;font-size:1rem}
+        .goat-address {display:block;color:#ffce43;font-size:.84rem;font-weight:500;text-decoration:none;line-height:1.35;overflow-wrap:anywhere}
+        .goat-address bdi {display:inline-block;max-width:100%}
+        .goat-address:hover {text-decoration:underline}
+        .goats .goat-address img {display:block;width:min(100%,10rem);aspect-ratio:1;border-radius:8px;background:white;image-rendering:pixelated;margin:10px auto}
+        #goatQrHint {margin:12px 0 0;color:#c4c6c3;font-size:.92rem}
+        @media(max-width:860px) {
+            .goats.has-addresses figure {flex-basis:calc((100% - 20px) / 3)}
+        }
+        @media(max-width:540px) {
+            .goats.has-addresses figure {flex-basis:calc((100% - 12px) / 2)}
+            .goats.has-addresses {column-gap:12px}
+            .goat-address {font-size:.77rem}
+        }
         .goats figure {flex:1;text-align:center;margin:0}
         .goats img {width:min(90%,112px);height:auto;border-radius:50%}
         .goats figcaption {font-weight:600;margin-top:6px}
@@ -666,7 +682,7 @@
         #chatPane[hidden],#feedPanel[hidden] {display:none!important}
         .goats figure {display:flex;flex-direction:column;align-items:center}
         .goats figure span {width:min(90%,112px);aspect-ratio:1;overflow:hidden;border-radius:50%}
-        .goats figure img {width:100%;transform:scale(1.24)}
+        .goats figure > span img {width:100%;transform:scale(1.24)}
         @media(min-width:1160px) {
             .presets {width:auto;gap:5px}
             .presets button {padding:6px 9px}
@@ -725,7 +741,6 @@
             .presets {flex-wrap:wrap}
             .feed-lightning-form {grid-column:1/-1}
             #feedCashuButton {grid-column:1/-1}
-            .goats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
             .goats figcaption {font-size:.8rem}
         }
         @media (pointer:coarse) {
@@ -862,6 +877,7 @@
         <section id="herd" aria-labelledby="herdTitle">
             <div class="herd-top"><h2 id="herdTitle">Meet the herd</h2>
             <a href="https://www.youtube.com/@lightning-goats/streams" target="_blank" rel="noopener">Past broadcasts ↗</a></div>
+            <p id="goatQrHint" hidden>Scan or tap a Lightning QR code to feed the herd in your favorite goat’s name. All five contribute to the same feeding goal.</p>
             <div class="goats">
                 <figure><span><img loading="lazy" width="84" height="84" src="/images/cosmo.png" decoding="async" alt="Cosmo the goat"></span><figcaption>Cosmo</figcaption></figure>
                 <figure><span><img loading="lazy" width="84" height="84" src="/images/dexter.png" decoding="async" alt="Dexter the goat"></span><figcaption>Dexter</figcaption></figure>
@@ -1149,6 +1165,33 @@
             zapStatus: document.getElementById("zapStatus"),
             zapWalletButton: document.getElementById("zapWalletButton")
         };
+
+        if (window.LightningGoatsSite?.paymentsEnabled === true && window.qrcode) {
+            const herd = document.querySelector("#herd .goats");
+            herd.classList.add("has-addresses");
+            document.getElementById("goatQrHint").hidden = false;
+            for (const caption of herd.querySelectorAll("figcaption")) {
+                const goat = caption.textContent.trim().toLowerCase();
+                if (!["cosmo", "dexter", "newton", "nova", "rowan"].includes(goat)) continue;
+                const address = goat + "@lightning-goats.com";
+                const payload = encodeLnurl("https://lightning-goats.com/.well-known/lnurlp/" + goat).toUpperCase();
+                const link = document.createElement("a");
+                link.className = "goat-address";
+                link.href = "lightning:" + payload;
+                link.setAttribute("aria-label", "Open " + address + " in a Lightning wallet");
+                const image = new Image();
+                image.alt = "Lightning QR code for " + address;
+                image.loading = "lazy";
+                const qr = window.qrcode(0, "M");
+                qr.addData(payload, "Alphanumeric");
+                qr.make();
+                image.src = qr.createDataURL(6);
+                const domain = document.createElement("bdi");
+                domain.textContent = "lightning-goats.com";
+                link.append(image, goat + "@", document.createElement("wbr"), domain);
+                caption.append(link);
+            }
+        }
 
         if (!window.NostrTools) {
             setChatState("The Nostr library could not be loaded. The video is still available.");

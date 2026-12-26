@@ -138,6 +138,30 @@ class IndexBrowserTests(unittest.TestCase):
         self.page.locator("#zapCreateButton").click()
         self.page.wait_for_function("!document.getElementById('zapCreateButton').disabled")
 
+    def test_goat_lightning_codes_match_portraits_and_wallet_links(self):
+        self.open()
+        goats = ("cosmo", "dexter", "newton", "nova", "rowan")
+        self.assertEqual(self.page.locator(".goat-address").count(), len(goats))
+        for width in (320, 768, 1440):
+            self.page.set_viewport_size({"width": width, "height": 850})
+            self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), width)
+            for goat in goats:
+                figure = self.page.locator(f'.goats figure:has(img[src="/images/{goat}.png"])')
+                link = figure.locator("a.goat-address")
+                self.assertEqual(link.text_content(), goat + "@lightning-goats.com")
+                code = link.locator("img")
+                code.scroll_into_view_if_needed()
+                code.evaluate("img => img.decode()")
+                scan = zxingcpp.read_barcode(Image.open(io.BytesIO(code.screenshot())))
+                self.assertIsNotNone(scan, (width, goat))
+                self.assertEqual(link.get_attribute("href"), "lightning:" + scan.text)
+                self.assertTrue(scan.text.startswith("LNURL1"))
+                alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+                bits = "".join(f"{alphabet.index(c):05b}" for c in scan.text[6:-6].lower())
+                url = bytes(int(bits[n:n+8], 2) for n in range(0, len(bits)-7, 8)).decode()
+                self.assertEqual(url, ORIGIN + "/.well-known/lnurlp/" + goat)
+        self.assertFalse(self.invoices or self.cashu_requests or self.errors)
+
     def test_responsive_viewer_and_preset_selection_never_pays(self):
         self.open()
         self.page.wait_for_function("document.getElementById('feedLightningAmount').value === '240'")

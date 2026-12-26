@@ -280,6 +280,8 @@ class WebsiteBrowserTests(unittest.TestCase):
         self.assertEqual(link.get_attribute("href"), "/leaderboard")
         self.assertEqual(self.page.locator("header a[href='/feed.html']").count(), 0)
         self.assertEqual(self.page.locator("#video-container button").count(),0)
+        self.assertEqual(self.page.locator(".goat-address").count(), 0)
+        self.assertTrue(self.page.locator("#goatQrHint").is_hidden())
         self.assertIn("autoplay=0",self.page.locator("#goatCam").get_attribute("src"))
         self.assertIn("youtube.com/",self.page.locator("#watchLink").get_attribute("href"))
         self.assertFalse(any("nip05" in value.lower() or "nip-05" in value.lower()

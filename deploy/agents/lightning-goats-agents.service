@@ -1,0 +1,36 @@
+[Unit]
+Description=Lightning Goats read-only public agent tools
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=lightning-goats-agents
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/lightning-goats-agents/herd.py
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+UMask=0077
+TasksMax=14
+MemoryMax=96M
+CPUQuota=15%
+LimitNOFILE=96
+
+[Install]
+WantedBy=multi-user.target

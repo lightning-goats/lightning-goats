@@ -1,5 +1,7 @@
 # Lightning Goats documentation
 
+See the [public viewer and agent service](deployment/public-agents.md) for MCP, Nostr and Archon integration.
+
 The [HOME stateful-services cutover plan](deployment/home-stateful-cutover.md)
 proposes running the Goats ledger and workers beside the existing HOME mint
 with Nginx on the VPS as the public edge. The

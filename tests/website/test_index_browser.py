@@ -138,7 +138,67 @@ class IndexBrowserTests(unittest.TestCase):
         self.page.locator("#zapCreateButton").click()
         self.page.wait_for_function("!document.getElementById('zapCreateButton').disabled")
 
-    def test_invisible_qr_opens_one_action_webln_and_reuses_uncertain_invoice(self):
+    def test_responsive_viewer_and_preset_selection_never_pays(self):
+        self.open()
+        self.page.wait_for_function("document.getElementById('feedLightningAmount').value === '240'")
+        for width in (1440,1024,881,768,390,360,320):
+            self.page.set_viewport_size({"width":width,"height":844})
+            self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"),width)
+            self.assertGreaterEqual(self.page.locator("#goatCam").bounding_box()["height"],200)
+        self.page.locator("#toggleChat").click()
+        self.assertTrue(self.page.locator("#chatPane").is_hidden())
+        self.page.locator("#toggleChat").click()
+        self.assertTrue(self.page.locator("#chatPane").is_visible())
+        for key,amount in (("500","500"),("auto","240")):
+            self.page.locator(f'[data-sats="{key}"]').click()
+            self.assertEqual(self.page.locator("#feedLightningAmount").input_value(),amount)
+        self.assertFalse(self.invoices or self.cashu_requests or self.errors)
+
+    def test_viewer_reflows_without_replacing_player_or_losing_input(self):
+        self.open()
+        page = self.page
+        page.wait_for_function("document.getElementById('feedLightningAmount').value === '240'")
+        page.set_viewport_size({"width":390, "height":844})
+        page.locator("#toggleChat").click()
+        page.locator("#feedLightningAmount").fill("789")
+        page.evaluate("window.originalPlayer = document.querySelector('#goatCam').contentWindow")
+        widths = {}
+        for width, height in [(844,390),(915,412),(1024,768),(1280,720),(1920,1080),
+                              (3840,2160),(768,1024),(390,844)]:
+            page.set_viewport_size({"width":width, "height":height})
+            page.wait_for_function("wide => document.querySelector('#chatPane').hidden !== wide",
+                                   arg=width > 880, timeout=3000)
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+            player = page.locator("#goatCam").bounding_box()
+            widths[width] = player["width"]
+            self.assertLessEqual(player["height"], height + 1)
+            self.assertAlmostEqual(player["height"], player["width"] * 9/16, delta=1)
+            if width > 880:
+                chat = page.locator("#chatPane").bounding_box()
+                self.assertGreaterEqual(chat["x"], player["x"] + player["width"])
+            self.assertTrue(page.evaluate("originalPlayer === document.querySelector('#goatCam').contentWindow"))
+            self.assertEqual(page.locator("#feedLightningAmount").input_value(), "789")
+        self.assertGreater(widths[3840], 1.6 * widths[1920])
+        self.assertFalse(self.invoices or self.cashu_requests or self.errors)
+
+    def test_signed_room_goal_supplies_watch_link_and_retry(self):
+        self.open()
+        self.page.evaluate("""lg=>{
+          const id='e'.repeat(64);
+          window.fixtureEvents=[{mockVerified:true,kind:9041,id,pubkey:lg,
+            tags:[['amount','10000000'],['r','https://youtu.be/abc_DEF-123']],content:''}];
+          mockSubscriptions.find(s=>s.filter.kinds[0]===30311).callbacks.onevent({mockVerified:true,
+            kind:30311,id:'c'.repeat(64),pubkey:lg,created_at:Math.floor(Date.now()/1000),
+            tags:[['d','fixture'],['status','live'],['goal',id]],content:''});
+        }""", LG)
+        self.page.wait_for_function("document.getElementById('watchLink').href.endsWith('abc_DEF-123')",timeout=3500)
+        self.page.locator("#retryVideo").click()
+        frame=self.page.locator("#goatCam").get_attribute("src")
+        self.assertIn("/embed/abc_DEF-123?",frame)
+        self.assertIn("autoplay=0",frame)
+        self.assertFalse(self.errors)
+
+    def test_visible_button_opens_one_action_webln_and_reuses_uncertain_invoice(self):
         self.context.add_init_script("""
           window.walletCalls=[]; window.failPayment=true;
           window.alby={webln:{async enable(){walletCalls.push('enable');},async sendPayment(invoice){
@@ -146,7 +206,7 @@ class IndexBrowserTests(unittest.TestCase):
           }}};
         """)
         self.open()
-        hotspot = self.page.locator("button.qr-code-overlay")
+        hotspot = self.page.locator("#feedLightningButton")
         self.assertIsNone(hotspot.get_attribute("href"))
         self.page.evaluate("""window.feedClicks = 0; document.getElementById('feedLightningButton')
             .addEventListener('click', () => window.feedClicks++)""")
@@ -167,18 +227,18 @@ class IndexBrowserTests(unittest.TestCase):
         self.context.add_init_script("window.webln={async enable(){throw Error('refused')},async sendPayment(){throw Error('must not run')}}")
         self.open()
         self.page.locator("#feedLightningAmount").fill("37")
-        self.page.locator(".qr-code-overlay").click()
+        self.page.locator("#feedLightningButton").click()
         self.page.get_by_text("Payment could not be started.", exact=False).wait_for()
         self.assertEqual(self.invoices, [])
         self.page.evaluate("delete window.webln")
-        self.page.locator(".qr-code-overlay").click()
+        self.page.locator("#feedLightningButton").click()
         self.page.locator("#zapQr").wait_for(state="visible")
         self.assertEqual(len(self.invoices), 1)
         self.assertEqual(urlsplit(self.invoices[0]).query, "amount=37000")
         self.assertEqual(self.page.locator("#zapWalletButton").get_attribute("href"), "lightning:" + INVOICE)
         self.assertEqual(self.errors, [])
 
-    def test_cashu_video_target_matches_stream_and_opens_case_sensitive_request(self):
+    def test_cashu_below_player_and_opens_case_sensitive_request(self):
         self.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
         self.page.set_viewport_size({"width": 1440, "height": 900})
         self.open()
@@ -186,11 +246,10 @@ class IndexBrowserTests(unittest.TestCase):
         cashu = self.page.get_by_role("button", name="Pay with Cashu", exact=True)
         self.assertTrue(cashu.is_visible())
         lower = cashu.bounding_box()
-        upper = self.page.locator(".qr-code-overlay").bounding_box()
-        self.assertAlmostEqual(lower["x"], upper["x"], delta=.05)
-        self.assertAlmostEqual(lower["y"] - video["y"], video["height"] * 247 / 1080, delta=.05)
-        self.assertAlmostEqual(lower["width"], video["width"] * 180 / 1920, delta=.05)
-        self.assertGreater(lower["y"], upper["y"] + upper["height"])
+        upper = self.page.locator("#feedLightningButton").bounding_box()
+        for control in (upper,lower):
+            self.assertGreaterEqual(control["y"],video["y"]+video["height"])
+        self.assertEqual(self.page.locator("#video-container button").count(),0)
         self.assertEqual(self.cashu_requests, [])
         cashu.click()
         self.page.locator("#cashuCopyButton").wait_for(state="visible")
@@ -273,7 +332,8 @@ class IndexBrowserTests(unittest.TestCase):
         self.page.set_viewport_size({"width": 390, "height": 844})
         self.open()
         self.page.locator("#feedPanel").wait_for(state="visible")
-        self.assertEqual(self.page.locator("#feedPanel progress, #feedStatus").count(), 0)
+        self.assertEqual(self.page.locator("#feedPanel progress, #feedPanel [role=progressbar]").count(), 0)
+        self.page.get_by_text("240 sats remaining", exact=True).wait_for()
         panel = self.page.locator("#feedPanel").bounding_box()
         chat = self.page.locator(".chat-panel").bounding_box()
         self.assertLess(panel["y"] + panel["height"], chat["y"])

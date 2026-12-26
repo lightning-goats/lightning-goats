@@ -14,7 +14,10 @@
     .profile { display:flex; gap:10px; align-items:center; } .profile img { width:38px; height:38px; border-radius:50%; object-fit:cover; } .profile span { max-width:260px; overflow:hidden; text-overflow:ellipsis; }
     button { padding:10px 20px; margin-right:10px; border-radius:8px; border:1px solid #a76a23; background:#33200f; color:inherit; cursor:pointer; } button:disabled { opacity:.4; cursor:default; }
     small { color:#cdbda7; } [hidden] { display:none !important; }
-  </style>
+
+.agent-badge {display:inline-block;flex:none;color:#ffdc75;background:#332c17;border:1px solid #736132;border-radius:1rem;font:600 .72rem/1.35 system-ui;padding:.1rem .4rem;text-decoration:none}
+.agent-badge:hover,.agent-badge:focus-visible {color:#fff;background:#514323}
+</style>
   <script src="/site-config.js" defer></script><script src="/vendor/nostr.bundle.js" defer></script><script>window.__lightningGoatsNip07=window.nostr?.getPublicKey&&window.nostr?.signEvent?window.nostr:null;</script>
   <script src="/vendor/nostr-login.js" data-dark-mode="true" data-no-banner="true" data-methods="connect,extension" data-perms="sign_event:27235" data-title="CyberHerd" data-description="Connect a Nostr signer to view your membership." defer></script>
   <script src="/cyberherd-auth.js" defer></script><script src="/cyberherd.js" defer></script>
@@ -43,5 +46,6 @@
     <section class="panel"><p id="summary"></p><p id="joining"></p><p id="capacity"></p><div id="targets"></div><p id="target-status"></p></section>
     <section class="panel"><div class="scroll"><table aria-label="CyberHerd members"><thead><tr><th>Rank</th><th>Member</th><th>Zap sats</th><th>Points</th><th>Share</th></tr></thead><tbody id="members"></tbody></table></div><p id="empty" hidden>The herd has no active members yet.</p><p><button id="previous" disabled>Previous</button><button id="next" disabled>Next</button></p><small>Shares divide the configured member allocation. Routing fees and recipient minimums apply to treats.</small></section>
   </main>
+<script src="/agent-badges.js" defer></script>
 </body>
 </html>

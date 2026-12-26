@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /api/v1/status
+Disallow: /api/
+Allow: /
+
+Sitemap: https://lightning-goats.com/sitemap.xml

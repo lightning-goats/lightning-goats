@@ -1,20 +1,24 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <title>⚡ Lightning Goats ⚡</title>
+    <title>Live Goat Cam and Bitcoin Feeder | Lightning Goats</title>
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="ie=edge">
-    <meta name="description" content="Watch the Lightning Goats live, feed the herd with Bitcoin, and join the live Nostr chat.">
+    <meta name="description" content="Watch the Lightning Goats live on YouTube during daylight hours. Help trigger the goat feeder with Bitcoin Lightning or Cashu and join the Nostr chat.">
     <link rel="canonical" href="https://lightning-goats.com/">
+    <meta name="robots" content="max-image-preview:large">
+    <link rel="icon" href="/images/lightninggoatslogo1.png" type="image/png">
+    <link rel="preconnect" href="https://www.youtube.com">
     <meta name="theme-color" content="#000000">
 
-    <meta property="og:title" content="⚡ Lightning Goats ⚡">
-    <meta property="og:description" content="Watch the Lightning Goats live, feed the herd with Bitcoin, and join the live Nostr chat.">
+    <meta property="og:title" content="Live Goat Cam and Bitcoin Feeder | Lightning Goats">
+    <meta property="og:description" content="Watch the Lightning Goats live on YouTube during daylight hours. Help trigger the goat feeder with Bitcoin Lightning or Cashu and join the Nostr chat.">
     <meta property="og:url" content="https://lightning-goats.com/">
     <meta property="og:type" content="website">
     <meta property="og:image" content="https://lightning-goats.com/images/preview-image.png">
+    <meta property="og:image:type" content="image/png">
     <meta property="og:logo" content="https://lightning-goats.com/images/lightninggoatslogo1.png">
     <meta property="og:site_name" content="Lightning Goats">
     <meta property="og:locale" content="en_US">
@@ -22,28 +26,63 @@
     <meta property="og:image:height" content="630">
 
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="⚡ Lightning Goats ⚡">
-    <meta name="twitter:description" content="Watch the Lightning Goats live, feed the herd with Bitcoin, and join the live Nostr chat.">
+    <meta name="twitter:title" content="Live Goat Cam and Bitcoin Feeder | Lightning Goats">
+    <meta name="twitter:description" content="Watch the Lightning Goats live on YouTube during daylight hours. Help trigger the goat feeder with Bitcoin Lightning or Cashu and join the Nostr chat.">
     <meta name="twitter:image" content="https://lightning-goats.com/images/preview-image.png">
 
     <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
     {
-        "@context": "https://schema.org",
-        "@type": "Organization",
-        "name": "Lightning Goats",
-        "url": "https://lightning-goats.com",
-        "logo": "https://lightning-goats.com/images/lightninggoatslogo1.png",
-        "description": "Watch the Lightning Goats live, feed the herd with Bitcoin, and join the live Nostr chat.",
-        "contactPoint": {
-            "@type": "ContactPoint",
-            "email": "herd_contact.uq7n0@passmail.net",
-            "contactType": "Sat"
-        },
-        "sameAs": [
-            "https://www.youtube.com/@lightning-goats",
-            "https://primal.net/p/npub1v60thnx0gz0wq3n6xdnq46y069l9x70xgmjp6lprdl6fv0eux6mqgjj4rp"
-        ]
+      "@type": "Organization",
+      "name": "Lightning Goats",
+      "url": "https://lightning-goats.com/",
+      "logo": "https://lightning-goats.com/images/lightninggoatslogo1.png",
+      "description": "Watch the Lightning Goats live on YouTube during daylight hours. Help trigger the goat feeder with Bitcoin Lightning or Cashu and join the Nostr chat.",
+      "contactPoint": {
+        "@type": "ContactPoint",
+        "email": "herd_contact.uq7n0@passmail.net",
+        "contactType": "General inquiries"
+      },
+      "sameAs": [
+        "https://www.youtube.com/@lightning-goats",
+        "https://primal.net/p/npub1v60thnx0gz0wq3n6xdnq46y069l9x70xgmjp6lprdl6fv0eux6mqgjj4rp"
+      ],
+      "@id": "https://lightning-goats.com/#organization"
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://lightning-goats.com/#website",
+      "url": "https://lightning-goats.com/",
+      "name": "Lightning Goats",
+      "inLanguage": "en",
+      "publisher": {
+        "@id": "https://lightning-goats.com/#organization"
+      }
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://lightning-goats.com/#webpage",
+      "url": "https://lightning-goats.com/",
+      "name": "Live Goat Cam and Bitcoin Feeder | Lightning Goats",
+      "description": "Watch the Lightning Goats live on YouTube during daylight hours. Help trigger the goat feeder with Bitcoin Lightning or Cashu and join the Nostr chat.",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@id": "https://lightning-goats.com/#website"
+      },
+      "publisher": {
+        "@id": "https://lightning-goats.com/#organization"
+      },
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://lightning-goats.com/images/preview-image.png",
+        "width": 1200,
+        "height": 630
+      }
     }
+  ]
+}
     </script>
 
     <link rel="stylesheet" href="/vendor/bootstrap.min.css">
@@ -113,7 +152,7 @@
 
         .video-column { min-width: 0; }
         @media (min-width: 881px) { .chat-panel { height: clamp(380px, 37vw, 660px); } }
-        .qr-code-overlay:focus-visible { outline: none; }
+
 
         .video-wrapper {
             position: relative;
@@ -138,35 +177,6 @@
             height: 100%;
             border: 0;
             border-radius: 8px;
-        }
-
-        .qr-code-overlay, .cashu-code-overlay {
-            position: absolute;
-            /* OBS canvas 1920×1080: QR is 180×180 at top 3 / right 8. */
-            top: 0.2777777778%;
-            right: 0.4166666667%;
-            width: 9.375%;
-            height: auto;
-            aspect-ratio: 1;
-            cursor: pointer;
-            z-index: 10;
-            opacity: 0;
-            background: transparent;
-            border: 0;
-            outline: none;
-            box-shadow: none;
-        }
-
-        .cashu-code-overlay {
-            /* Cashu QR on the 1920×1080 OBS canvas starts at y=247. */
-            top: 22.8703703704%;
-            padding: 0;
-        }
-
-        .cashu-code-overlay:focus-visible {
-            opacity: 1;
-            outline: 3px solid var(--lg-yellow);
-            outline-offset: 2px;
         }
 
         .feed-panel {
@@ -572,58 +582,228 @@
             .service-links a { font-size: 0.8rem; }
             .nostr-auth-button { max-width: 112px; }
         }
-    </style>
+        /* Public viewing page */
+        body { background:#0b0c0c; color:#f7f5ec; font-family:system-ui,sans-serif }
+        #content { width:100%; padding:0 clamp(14px,3.2vw,56px) 38px }
+        .mast,.feed-heading,.herd-top,.brand,.watch-links,.presets,.goats {display:flex; align-items:center}
+        .mast,.feed-heading,.herd-top,.goats {justify-content:space-between}
+        .mast {padding:15px 0; border-bottom:1px solid #303130; margin:0; gap:12px}
+        .brand {gap:10px; font-weight:800; font-size:1.25rem; letter-spacing:-.035em; text-decoration:none; color:white}
+        .brand img {border-radius:50%; object-fit:contain}
+        .service-links {gap:clamp(12px,2.3vw,32px)}
+        .service-links a,.intro p,#videoHint {color:#c4c6c3}
+        .service-links a,.watch-links,.herd-top a,.feed-heading p {font-size:.92rem}
+        .intro,#herd {width:100%}
+        .intro {padding:22px 0}
+        .intro h1 {font-size:clamp(1.4rem,2.2vw,2.2rem);letter-spacing:-.04em;font-weight:750;margin:0 0 5px}
+        .intro p,.feed-heading p {margin:0}
+        .iframe-container {border-radius:0;box-shadow:none;min-height:200px}
+        .iframe-container iframe {border-radius:0}
+        .media-grid {align-items:start;gap:20px}
+        .watch-links {gap:16px;padding:10px 0;flex-wrap:wrap}
+        .watch-links a,.herd-top a {color:#ffce43;text-decoration:none;font-weight:650}
+        .watch-links .subscribe {margin-left:auto;color:white;border:1px solid #535452;border-radius:24px;padding:8px 16px}
+        .watch-links button,#toggleChat {background:none;color:#c4c6c3;border:none;padding:10px 0}
+        .watch-links a:hover,.watch-links button:hover,.herd-top a:hover {text-decoration:underline}
+        #videoHint {font-size:.9rem}
+        .feed-panel {margin:0;background:#171918;border-color:#343735;padding:18px;border-radius:14px}
+        .feed-heading {flex-wrap:wrap;gap:6px}
+        .feed-heading h2,.herd-top h2 {font-size:1.2rem;font-weight:700;margin:0;letter-spacing:-.025em}
+        #feedGoalProgress {color:#e2e3de;font-variant-numeric:tabular-nums}
+        .feed-panel-actions,.presets {gap:8px}
+        .presets {flex-wrap:wrap}
+        .presets button {min-height:42px;color:#faf9f1;border:1px solid #484b49;background:#232623;padding:7px 12px;border-radius:8px;font-size:.92rem}
+        .presets button:hover,.presets button[aria-pressed=true] {border-color:#ffcb39;color:#ffcb39}
+        .feed-lightning-form {margin-left:auto}
+        .feed-lightning-form label {font-size:.87rem;color:#d0d0cb}
+        .feed-panel .btn,#feedLightningAmount {min-height:44px}
+        .feed-panel .btn {font-weight:650}
+        .chat-panel {border-radius:14px;box-shadow:none}
+        .goal-name {font-size:.8rem;font-weight:650;color:#ccc}
+        .chat-header,.chat-composer {background:#171918}
+        #toggleChat {display:none}
+        #herd {margin-top:28px;padding-top:24px;border-top:1px solid #333}
+        .goats {margin:18px 0 22px;gap:10px}
+        .goats figure {flex:1;text-align:center;margin:0}
+        .goats img {width:min(90%,112px);height:auto;border-radius:50%}
+        .goats figcaption {font-weight:600;margin-top:6px}
+        #herd details {padding:16px 0;border-top:1px solid #333}
+        #herd summary {font-weight:650}
+        #herd details p {margin:12px 0 0;color:#ccc;max-width:78ch}
+        :focus-visible {outline:3px solid #ffcf35;outline-offset:3px}
+        @media(max-width:1350px){.presets{width:100%}.feed-lightning-form{margin-left:0}}
+        @media(max-width:880px){
+            #toggleChat {display:block;text-align:left;color:#ffcb39;font-weight:600}
+            .media-grid {gap:8px}
+            .mast {flex-wrap:wrap;padding:10px 0}
+            .brand {font-size:1.1rem;gap:7px}
+            .brand img {width:36px;height:36px}
+            .intro {padding:15px 0}
+            .intro p {font-size:.86rem}
+            .service-links a {font-size:.87rem}
+        }
+        @media(max-width:600px){
+            #content {padding:0 12px 24px}
+            .mast {gap:7px}
+            .service-links {width:100%;justify-content:space-between}
+            .feed-panel {padding:12px}
+            .feed-heading h2 {font-size:1rem}
+            .feed-heading p,.herd-top a,.goats figcaption {font-size:.8rem}
+            .feed-panel-actions {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+            .presets {grid-column:1/-1;flex-wrap:nowrap;gap:5px}
+            .presets button {padding:5px 4px;flex:auto;font-size:.84rem}
+            .feed-lightning-form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+            #feedLightningAmount {width:100%;min-width:0}
+            .feed-lightning-form label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+            .feed-panel .btn {font-size:.85rem;padding:7px}
+            .watch-links {gap:10px;font-size:.81rem}
+            .watch-links .subscribe {padding:8px 10px}
+            .goats {gap:4px}
+            .goats figure {min-width:0}
+            .herd-top {flex-wrap:wrap;gap:6px}
+        }
+        @media(max-width:375px){.watch-links {gap:6px;font-size:.76rem}.watch-links .subscribe{padding:7px}.goats figcaption{font-size:.68rem}}
+        #chatPane[hidden],#feedPanel[hidden] {display:none!important}
+        .goats figure {display:flex;flex-direction:column;align-items:center}
+        .goats figure span {width:min(90%,112px);aspect-ratio:1;overflow:hidden;border-radius:50%}
+        .goats figure img {width:100%;transform:scale(1.24)}
+        @media(min-width:1160px) {
+            .presets {width:auto;gap:5px}
+            .presets button {padding:6px 9px}
+            .feed-lightning-form {margin-left:auto}
+            .feed-lightning-form label {font-size:.8rem}
+            #feedLightningAmount {width:5.4rem}
+            .feed-panel-actions {gap:7px}
+        }
+        @media(min-width:881px) and (max-height:865px){
+            #content {padding:0 20px 26px}
+            .mast {padding:7px 0}
+            .brand img {width:36px;height:36px}
+            .intro {display:flex;gap:14px;align-items:center;padding:10px 0}
+            .intro h1 {font-size:1.18rem;margin:0}
+            .intro p {font-size:.8rem}
+            .feed-panel {padding:10px 12px}
+            .feed-panel-actions {margin-top:8px}
+            .watch-links {padding:4px 0}
+        }
+        #replays {font-size:.9rem;color:#ccc}
+        #replays a {color:#ffce43}
+        /* Keep the player within the visible screen, including mobile browser chrome. */
+        .video-wrapper {max-width:177.77vh;max-width:177.77svh;margin-inline:auto}
+        .mast,.intro,.feed-panel,.chat-panel,footer {overflow-wrap:anywhere}
+        .feed-lightning-form {min-width:0}
+        @media (min-width:881px) {
+            /* Reserve space for the header, links and feeding controls on wide screens. */
+            #content {max-width:clamp(72rem,calc(250vh - 54rem),240rem)}
+            .media-grid {grid-template-columns:minmax(0,2fr) minmax(20rem,.82fr)}
+            .chat-panel {contain:size;align-self:stretch;height:auto;min-height:24rem}
+        }
+        @media (min-width:881px) and (max-height:865px) {
+            #content {max-width:max(68rem,min(calc(250vh - 37rem),calc(70vh + 44rem)))}
+            .intro {flex-wrap:wrap;row-gap:4px}
+        }
+        @media (min-width:1600px) and (min-height:960px) {
+            html {font-size:clamp(100%,min(1vw,calc(1.5vh + 2px)),200%)}
+            .brand img {width:2.875rem;height:2.875rem}
+            .media-grid {gap:1.25rem}
+            .feed-panel {padding:1rem}
+            .feed-panel-actions,.presets {gap:.5rem}
+            .goats figure span {width:min(90%,7rem)}
+        }
+        @media (max-width:880px) {
+            .media-grid {grid-template-columns:minmax(0,1fr)}
+            .chat-panel {height:clamp(20rem,60vh,36rem);height:clamp(20rem,60dvh,36rem)}
+        }
+        @media (max-height:500px) and (orientation:landscape) {
+            .mast,.intro {padding:6px 0}
+            .intro h1 {font-size:1.1rem}
+            .intro p {font-size:.8rem}
+            .brand img {width:30px;height:30px}
+        }
+        @media (max-width:360px) {
+            .watch-links,.service-links {flex-wrap:wrap}
+            .presets {flex-wrap:wrap}
+            .feed-lightning-form {grid-column:1/-1}
+            #feedCashuButton {grid-column:1/-1}
+            .goats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+            .goats figcaption {font-size:.8rem}
+        }
+        @media (pointer:coarse) {
+            .service-links a,.watch-links a,.herd-top a {display:inline-flex;align-items:center;min-height:44px}
+            .presets button,#toggleChat,#retryVideo {min-height:44px}
+            #feedLightningAmount,.chat-input {font-size:max(16px,1rem)}
+        }
+
+.agent-badge {display:inline-block;flex:none;color:#ffdc75;background:#332c17;border:1px solid #736132;border-radius:1rem;font:600 .72rem/1.35 system-ui;padding:.1rem .4rem;text-decoration:none}
+.agent-badge:hover,.agent-badge:focus-visible {color:#fff;background:#514323}
+</style>
 </head>
 
 <body>
     <div id="content">
-        <header>
-            <div class="service-links d-flex justify-content-center">
+        <header class="mast">
+            <a class="brand" href="/"><img src="/images/lightninggoatslogo1.png" width="46" height="46" alt="">Lightning Goats</a>
+            <nav class="service-links" aria-label="Main">
+                <a href="#herd">Meet the herd</a>
                 <a id="cyberherdLink" href="/leaderboard" hidden>Leaderboard</a>
-                <span id="cyberherdSeparator" hidden>•</span>
-                <a href="#" id="contactLink" data-bs-toggle="modal" data-bs-target="#contactModal">Contact</a>
-            </div>
+                <a href="#contactModal" id="contactLink" data-bs-toggle="modal" data-bs-target="#contactModal">Contact</a>
+            </nav>
         </header>
-
+        <div class="intro">
+            <h1>Live goat cam</h1>
+            <p>Watch Lightning Goats on YouTube during daylight hours. Pitch in with Bitcoin to feed the herd.</p>
+        </div>
         <main class="media-grid">
             <section class="video-column" aria-label="Lightning Goats livestream">
                 <div class="video-wrapper">
                     <div id="video-container" class="position-relative">
                         <div class="iframe-container">
-                            <iframe
-                                src="https://www.youtube.com/embed/live_stream?channel=UCQD39At16ZBivLzHtkruZxg&amp;autoplay=1&amp;mute=1&amp;playsinline=1&amp;rel=0"
+                            <iframe id="goatCam"
+                                src="https://www.youtube.com/embed/live_stream?channel=UCQD39At16ZBivLzHtkruZxg&amp;autoplay=0&amp;playsinline=1&amp;rel=0"
                                 title="Lightning Goats live stream"
-                                allow="autoplay; encrypted-media; picture-in-picture; web-share"
+                                allow="encrypted-media; picture-in-picture; web-share"
                                 referrerpolicy="strict-origin-when-cross-origin"
                                 allowfullscreen
                             ></iframe>
                         </div>
 
-                        <button type="button" class="qr-code-overlay"
-                            aria-label="Feed the Goats"></button>
-                        <button class="cashu-code-overlay" type="button" aria-label="Pay with Cashu"
-                            data-bs-toggle="modal" data-bs-target="#cashuModal" hidden></button>
                     </div>
                 </div>
-                <section id="feedPanel" class="feed-panel" aria-labelledby="feedPanelTitle" hidden>
-                    <h2 id="feedPanelTitle">Feed the Goats</h2>
+                <div class="watch-links">
+                    <a id="watchLink" href="https://www.youtube.com/@lightning-goats/live" target="_blank" rel="noopener">Watch on YouTube ↗</a>
+                    <button id="retryVideo" type="button">Retry video</button>
+                    <a class="subscribe" href="https://www.youtube.com/@lightning-goats?sub_confirmation=1" target="_blank" rel="noopener">Subscribe</a>
+                </div>
+                <p id="videoHint" role="status" hidden></p>
+                <p id="replays" hidden>Between live shows? <a href="https://www.youtube.com/@lightning-goats/streams" target="_blank" rel="noopener">Watch a previous broadcast ↗</a></p>
+                <section data-nosnippet id="feedPanel" class="feed-panel" aria-labelledby="feedPanelTitle" hidden>
+                    <div class="feed-heading">
+                        <h2 id="feedPanelTitle">Next feeding</h2>
+                        <p id="feedGoalProgress" aria-live="polite" hidden></p>
+                    </div>
                     <div class="feed-panel-actions">
-                        <p id="feedGoalProgress" class="small mb-2" aria-live="polite" hidden></p>
+                        <div class="presets" role="group" aria-label="Choose an amount in sats">
+                            <button type="button" data-sats="100">100 sats</button>
+                            <button type="button" data-sats="500">500</button>
+                            <button type="button" data-sats="1000">1,000</button>
+                            <button type="button" data-sats="auto">Remainder</button>
+                        </div>
                         <form id="feedLightningForm" class="feed-lightning-form">
                             <label for="feedLightningAmount">Amount (sats)</label>
                             <input id="feedLightningAmount" class="form-control" type="number"
                                 min="1" max="1000000" step="1" placeholder="Auto" inputmode="numeric">
                             <button id="feedLightningButton" class="btn btn-warning" type="submit">Feed the Goats</button>
                         </form>
-                        <button id="feedCashuButton" class="btn btn-outline-light" type="button"
+                        <button id="feedCashuButton" aria-label="Pay with Cashu" class="btn btn-outline-light cashu-code-overlay" type="button"
                             data-bs-toggle="modal" data-bs-target="#cashuModal">Cashu</button>
                     </div>
                     <p id="feedLightningStatus" class="small mt-2" role="status"></p>
                 </section>
             </section>
 
-            <aside class="chat-panel" aria-label="Nostr live chat">
-                <div class="chat-header">
+            <button type="button" id="toggleChat" aria-controls="chatPane" aria-expanded="true">Hide Nostr chat</button>
+            <aside id="chatPane" class="chat-panel" aria-label="Nostr live chat">
+                <div class="chat-header" data-nosnippet>
                     <div class="chat-header-top">
                         <div class="chat-heading">
                             <div class="chat-title-row">
@@ -637,6 +817,7 @@
                     </div>
 
                     <div id="chatGoal" class="chat-goal" hidden>
+                        <div class="goal-name">Community zap goal</div>
                         <div class="chat-goal-row">
                             <div id="chatGoalLabel" class="chat-goal-label">Loading zap goal…</div>
                             <button id="chatZapButton" class="chat-zap-button" type="button" disabled hidden>⚡ Zap</button>
@@ -655,7 +836,7 @@
                     </div>
                 </div>
 
-                <div id="chatMessages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions text">
+                <div data-nosnippet id="chatMessages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions text">
                     <div id="chatState" class="chat-state">Connecting to Nostr relays…</div>
                 </div>
 
@@ -673,17 +854,39 @@
                             ></textarea>
                             <button id="chatSend" class="chat-send" type="submit" disabled>Send</button>
                         </div>
-                        <div id="chatNotice" class="chat-notice">Messages are public NIP-53 events. Your nsec is never requested.</div>
+                        <div id="chatNotice" class="chat-notice">Chat is public. Connect with a Nostr signer. Never share your private key.</div>
                     </form>
                 </div>
             </aside>
         </main>
+        <section id="herd" aria-labelledby="herdTitle">
+            <div class="herd-top"><h2 id="herdTitle">Meet the herd</h2>
+            <a href="https://www.youtube.com/@lightning-goats/streams" target="_blank" rel="noopener">Past broadcasts ↗</a></div>
+            <div class="goats">
+                <figure><span><img loading="lazy" width="84" height="84" src="/images/cosmo.png" decoding="async" alt="Cosmo the goat"></span><figcaption>Cosmo</figcaption></figure>
+                <figure><span><img loading="lazy" width="84" height="84" src="/images/dexter.png" decoding="async" alt="Dexter the goat"></span><figcaption>Dexter</figcaption></figure>
+                <figure><span><img loading="lazy" width="84" height="84" src="/images/newton.png" decoding="async" alt="Newton the goat"></span><figcaption>Newton</figcaption></figure>
+                <figure><span><img loading="lazy" width="84" height="84" src="/images/nova.png" decoding="async" alt="Nova the goat"></span><figcaption>Nova</figcaption></figure>
+                <figure><span><img loading="lazy" width="84" height="84" src="/images/rowan.png" decoding="async" alt="Rowan the goat"></span><figcaption>Rowan</figcaption></figure>
+            </div>
+            <h2 class="h5 fw-bold mt-4">Watching and feeding the goats</h2>
+            <details id="watching"><summary>When can I watch the live goat cam?</summary>
+                <p>Lightning Goats broadcasts during daylight hours. Press play above to watch Cosmo, Dexter, Newton, Nova and Rowan. If the camera is offline, browse <a class="link-warning" href="https://www.youtube.com/@lightning-goats/streams">past broadcasts on YouTube</a>.</p>
+            </details>
+            <details id="feeding"><summary>How do I feed the goats with Bitcoin?</summary>
+                <p>Bitcoin Lightning and Cashu payments count toward one shared feeding goal. Pick a number of sats (small units of Bitcoin) or choose Remainder to cover the balance. Feed the Goats opens checkout or your Lightning wallet. Cashu opens a separate payment request. Only pay once.</p>
+                <p>When the shared goal is funded, the system queues a feeding. Video can lag behind the feeder. The community zap goal in chat tracks a separate total.</p>
+            </details>
+            <details id="nostr"><summary>How do I join the Nostr chat?</summary>
+                <p>Open Nostr Live Chat on this page during a broadcast. Select Connect Nostr to sign in and post a message. You can also follow <a class="link-warning" href="https://primal.net/p/npub1v60thnx0gz0wq3n6xdnq46y069l9x70xgmjp6lprdl6fv0eux6mqgjj4rp">Lightning Goats on Nostr</a> for stream announcements.</p>
+            </details>
+        </section>
 
     </div>
 
-    <footer>© 2026 Lightning Goats. All rights reserved.</footer>
+    <footer>© 2026 Lightning Goats. All rights reserved. &nbsp; <a class="link-warning" href="/agents/">AI agent guide</a></footer>
 
-    <div class="modal fade" id="contactModal" tabindex="-1" aria-labelledby="contactModalLabel" aria-hidden="true">
+    <div data-nosnippet class="modal fade" id="contactModal" tabindex="-1" aria-labelledby="contactModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <div class="modal-header">
@@ -720,7 +923,7 @@
         </div>
     </div>
 
-    <div class="modal fade" id="zapModal" tabindex="-1" aria-labelledby="zapModalLabel" aria-hidden="true">
+    <div data-nosnippet class="modal fade" id="zapModal" tabindex="-1" aria-labelledby="zapModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <div class="modal-header">
@@ -746,7 +949,7 @@
         </div>
     </div>
 
-    <div class="modal fade" id="finishFeedingModal" tabindex="-1" aria-labelledby="finishTitle" aria-hidden="true">
+    <div data-nosnippet class="modal fade" id="finishFeedingModal" tabindex="-1" aria-labelledby="finishTitle" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark text-light">
             <div class="modal-header"><h5 id="finishTitle" class="modal-title">Feed the Goats</h5>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button></div>
@@ -770,7 +973,7 @@
         </div></div>
     </div>
 
-    <div class="modal fade" id="cashuModal" tabindex="-1" aria-labelledby="cashuModalLabel" aria-hidden="true">
+    <div data-nosnippet class="modal fade" id="cashuModal" tabindex="-1" aria-labelledby="cashuModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <div class="modal-header">
@@ -800,6 +1003,63 @@
         </div>
     </div>
 
+    <script>
+    (() => {
+        const cam = document.getElementById("goatCam");
+        const original = cam.src;
+        const watch = document.getElementById("watchLink");
+        const channel = watch.href;
+        const hint = document.getElementById("videoHint");
+        const retry = document.getElementById("retryVideo");
+        const mobile = matchMedia("(max-width:880px)");
+        const toggle = document.getElementById("toggleChat");
+        const panel = document.getElementById("chatPane");
+        let id = "";
+        function chat(show) {
+            panel.hidden = !show;
+            toggle.textContent = show ? "Hide Nostr chat" : "Show Nostr chat";
+            toggle.setAttribute("aria-expanded",String(show));
+        }
+        let collapsed = false;
+        function syncChat() { chat(!mobile.matches || !collapsed); }
+        toggle.addEventListener("click", () => {
+            collapsed = !collapsed;
+            syncChat();
+        });
+        if (mobile.addEventListener) mobile.addEventListener("change", syncChat);
+        else mobile.addListener(syncChat);
+        function showHint() {
+            hint.textContent = "No picture? Try Watch on YouTube or browse past broadcasts below.";
+            hint.hidden = false;
+        }
+        cam.addEventListener("error",showHint);
+        window.addEventListener("herd-watch", event => {
+            if (!/^[\w-]{11}$/.test(event.detail)) return;
+            id = event.detail;
+            watch.href = "https://www.youtube.com/watch?v=" + id;
+        });
+        window.addEventListener("herd-started", () => {
+            document.getElementById("replays").hidden = true;
+            hint.hidden = true;
+            id = "";
+            watch.href = channel;
+        });
+        window.addEventListener("herd-ended", () => {
+            id = "";
+            watch.href = channel;
+            document.getElementById("replays").hidden = false;
+        });
+        retry.addEventListener("click", () => {
+            const url = new URL(original);
+            if (id) {
+                url.pathname = "/embed/" + id;
+                url.searchParams.delete("channel");
+            }
+            cam.src = url.href;
+            showHint();
+        });
+    })();
+    </script>
     <script src="/site-config.js"></script>
     <script src="/vendor/bootstrap.bundle.min.js"></script>
     <script src="/vendor/qrcode.js"></script>
@@ -1039,6 +1299,7 @@
         }
 
         function activateLiveEvent(event) {
+            window.dispatchEvent(new Event("herd-started"));
             activeLiveEvent = event;
             activeAddress = getAddress(event);
             activeRelays = getEventRelays(event);
@@ -1100,6 +1361,7 @@
         }
 
         function clearActiveLiveEvent() {
+            window.dispatchEvent(new Event("herd-ended"));
             activeLiveEvent = null;
             activeAddress = "";
             activeRelays = [...DISCOVERY_RELAYS];
@@ -1163,6 +1425,11 @@
                 const amountMsats = Number(getTag(goal, "amount"));
                 if (!Number.isSafeInteger(amountMsats) || amountMsats <= 0) throw new Error("Zap goal has an invalid target.");
 
+                // Only a verified, owner-signed goal for the current room can supply a watch URL.
+                if (activeLiveEvent && getTag(activeLiveEvent, "goal") === goal.id) {
+                    const match = /^https:\/\/(?:youtu\.be\/|www\.youtube\.com\/watch\?v=)([A-Za-z0-9_-]{11})$/.exec(getTag(goal, "r"));
+                    if (match) window.dispatchEvent(new CustomEvent("herd-watch", {detail:match[1]}));
+                }
                 activeGoalEvent = goal;
                 activeGoalTargetSats = Math.floor(amountMsats / 1000);
                 activeGoalRecipient = goal.pubkey;
@@ -1307,6 +1574,7 @@
         }
 
         function showOfflineState() {
+            window.dispatchEvent(new Event("herd-ended"));
             elements.statusDot.classList.remove("live");
             elements.eventTitle.textContent = "No current Nostr livestream";
             setChatState("Chat opens automatically when the Lightning Goats Nostr event goes live.");
@@ -1593,6 +1861,7 @@
                 content.className = "chat-content";
                 content.textContent = event.content;
 
+                meta.dataset.agentKey = event.pubkey;
                 meta.append(author, time);
                 body.append(meta, content);
                 row.append(makeAvatar(event.pubkey, name), body);
@@ -1770,9 +2039,6 @@
         elements.zapButton.addEventListener("click", () => {
             if (!paymentPending) showPayment("goal");
         });
-        document.querySelector(".qr-code-overlay").addEventListener("click", () => {
-            if (window.LightningGoatsSite?.paymentsEnabled === true) feedButton.click();
-        });
         elements.zapCreateButton.disabled = window.LightningGoatsSite?.paymentsEnabled !== true;
         elements.zapAmount.addEventListener("input", () => {
             if (paymentPending) return;
@@ -1780,8 +2046,20 @@
             elements.zapStatus.textContent = "Choose an amount, then confirm in your wallet.";
         });
         let customFeedAmount = false;
+        let remaining = null;
+        const presets = document.querySelectorAll("[data-sats]");
+        for (const button of presets) {
+            button.addEventListener("click", () => {
+                if (paymentPending || feedAmount.disabled) return;
+                customFeedAmount = button.dataset.sats !== "auto";
+                feedAmount.value = customFeedAmount ? button.dataset.sats : remaining ?? "";
+                feedPaymentStatus.textContent = "";
+                for (const choice of presets) choice.setAttribute("aria-pressed", String(choice === button));
+            });
+        }
         feedAmount.addEventListener("input", () => {
             customFeedAmount = feedAmount.value !== "";
+            for (const choice of presets) choice.setAttribute("aria-pressed", "false");
             feedPaymentStatus.textContent = "";
         });
         async function updateFeedGoal() {
@@ -1790,6 +2068,15 @@
                 if (!response.ok) return;
                 const state = await response.json();
                 const view = document.getElementById("feedGoalProgress");
+                const target = state.feed_goal ? state.feed_goal.cycle?.target_sats : state.threshold_sats;
+                remaining = state.feed_goal ? state.feed_goal.cycle?.remaining_sats : target - state.feed_credit_sats;
+                const validBalance = (Number.isSafeInteger(target) && target > 0 && Number.isSafeInteger(remaining) && remaining >= 0 && remaining <= target);
+                if (validBalance) {
+                    if (!state.feed_goal) {
+                        view.hidden = false;
+                        view.textContent = remaining.toLocaleString() + " sats remaining";
+                    }
+                } else remaining = null;
                 if (state.feed_goal) {
                     const cycle = state.feed_goal.cycle;
                     const progress = cycle
@@ -1998,5 +2285,6 @@
     </script>
     <script src="/contact-fee.js"></script>
     <script src="/contact.js"></script>
+    <script src="/agent-badges.js" defer></script>
 </body>
 </html>

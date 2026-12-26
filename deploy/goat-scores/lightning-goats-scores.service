@@ -1,31 +1,34 @@
 [Unit]
-Description=Export five public goat scores from settled herd receipts
-After=lightning-goats-receive.service
+Description=Lightning Goats local score ledger and live updates
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-Type=oneshot
-User=lightning-goats
-Group=lightning-goats
-ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lightning-goats-scores/export.py
-CacheDirectory=lightning-goats-scores
-CacheDirectoryMode=0755
-UMask=0077
-ProtectSystem=strict
-ReadOnlyPaths=/var/lib/lightning-goats
-ProtectHome=yes
-PrivateNetwork=yes
-PrivateDevices=yes
-PrivateTmp=yes
+DynamicUser=yes
+StateDirectory=lightning-goats-scores
+StateDirectoryMode=0700
+EnvironmentFile=/etc/lightning-goats-scores.env
+ExecStart=/usr/bin/python3 -I -B /opt/lightning-goats-scores/scores.py
+Restart=always
+RestartSec=2s
 NoNewPrivileges=yes
-CapabilityBoundingSet=
-RestrictAddressFamilies=none
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-ProtectProc=invisible
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 LockPersonality=yes
-TimeoutStartSec=6
-Nice=10
-MemoryMax=64M
+UMask=0077
+TasksMax=12
+MemoryMax=96M
+CPUQuota=15%
+LimitNOFILE=384
+
+[Install]
+WantedBy=multi-user.target

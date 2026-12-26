@@ -1,0 +1,36 @@
+[Unit]
+Description=Project private settled goat receipts
+After=lightning-goats-receive.service
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=2s
+User=lightning-goats
+Group=lightning-goats
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lightning-goats-receipts/export.py
+CacheDirectory=lightning-goats-receipts
+CacheDirectoryMode=0755
+UMask=0077
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/lightning-goats
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=none
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+TimeoutStartSec=6
+Nice=10
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

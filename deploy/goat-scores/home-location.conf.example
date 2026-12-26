@@ -1,7 +1,11 @@
-        location = /goat-scores.json {
-            if ($request_uri != /goat-scores.json) { return 404; }
+        location = /private-goat-receipts {
+            if ($request_uri != /private-goat-receipts) { return 404; }
+            allow LG1_WG_IP;
+            deny all;
             limit_except GET { deny all; }
+            access_log off;
             disable_symlinks on;
-            alias /var/cache/lightning-goats-scores/scores.json;
-            default_type application/json;
+            alias /var/cache/lightning-goats-receipts/receipts.txt;
+            default_type application/octet-stream;
+            add_header Cache-Control "no-store" always;
         }

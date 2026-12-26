@@ -141,6 +141,23 @@ class IndexBrowserTests(unittest.TestCase):
         self.page.locator("#zapCreateButton").click()
         self.page.wait_for_function("!document.getElementById('zapCreateButton').disabled")
 
+    def test_open_page_receives_score_changes_and_flags_stale_data(self):
+        self.context.add_init_script("""
+            window.EventSource = class {
+                constructor(url) { if (url === "/goat-scores.events") window.board = this; }
+                close() {}
+            };
+        """)
+        self.open()
+        self.page.wait_for_selector("#scoreInfo:visible")
+        target = self.page.locator('.goats figure:has(img[src="/images/nova.png"]) .goat-score')
+        for amount, stale in ((1, False), (1, True), (2, False)):
+            self.page.evaluate("state => board.onmessage({data:JSON.stringify(state)})",
+                               {"totals": dict(cosmo=0, dexter=21, nova=amount, newton=0, rowan=0), "stale": stale})
+            self.assertEqual(target.inner_text(), "1 sat" if amount == 1 else "2 sats")
+            self.assertEqual("last available" in self.page.locator("#scoreInfo").inner_text(), stale)
+        self.assertFalse(self.invoices or self.errors)
+
     def test_portraits_and_scores_use_the_correct_goats(self):
         totals = dict(rowan=19, newton=45, dexter=70, cosmo=91, nova=0)
         self.page.route("**/goat-scores.json", lambda r: r.fulfill(json=totals))

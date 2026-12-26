@@ -1281,31 +1281,58 @@
                 caption.append(score, link);
             }
             const info = document.getElementById("scoreInfo");
+            let stream, lastPush = 0, loading = false;
+            function renderScores(totals, stale) {
+                if (![...scores.keys()].every(key => Number.isSafeInteger(totals?.[key]) && totals[key] >= 0)) return false;
+                for (const [goat, score] of scores) {
+                    const sats = totals[goat];
+                    score.textContent = sats.toLocaleString() + (sats === 1 ? " sat" : " sats");
+                }
+                info.textContent = "Each goat’s score is the total sats received at their address. Feeding the herd never reduces a score." +
+                    (stale ? " Showing the last available scores." : "");
+                info.hidden = false;
+                return true;
+            }
             async function updateScores() {
-                if (document.hidden) return;
+                if (document.hidden || loading || (lastPush && Date.now() - lastPush < 12000)) return;
+                const before = lastPush;
+                loading = true;
                 try {
                     const res = await fetch("/goat-scores.json", {
                         cache:"no-store", credentials:"omit", redirect:"error", signal:AbortSignal.timeout(6000)
                     });
                     if (!res.ok) throw Error();
                     const totals = await res.json();
-                    if (![...scores.keys()].every(key => Number.isSafeInteger(totals?.[key]) && totals[key] >= 0)) throw Error();
-                    for (const [goat, score] of scores) {
-                        const sats = totals[goat];
-                        score.textContent = sats.toLocaleString() + (sats === 1 ? " sat" : " sats");
-                    }
+                    if (before !== lastPush) return;
                     const age = Date.parse(res.headers.get("Date")) - Date.parse(res.headers.get("Last-Modified"));
-                    const stale = !Number.isFinite(age) || age > 60000 ||
-                        ["STALE", "UPDATING"].includes(res.headers.get("X-Score-Cache"));
-                    info.textContent = "Each goat’s score is the total sats received at their address. Feeding the herd never reduces a score." +
-                        (stale ? " Showing the last available scores." : "");
+                    if (!renderScores(totals, !Number.isFinite(age) || age > 12000)) throw Error();
                 } catch {
-                    info.textContent = "Score updates are temporarily unavailable.";
+                    if (before === lastPush) {
+                        info.textContent = "Score updates are temporarily unavailable.";
+                        info.hidden = false;
+                    }
+                } finally {
+                    loading = false;
                 }
-                info.hidden = false;
             }
-            updateScores();
-            setInterval(updateScores, 15000);
+            function connectScores() {
+                stream?.close();
+                stream = null;
+                if (document.hidden) return;
+                updateScores();
+                if (!window.EventSource) return;
+                const source = stream = new EventSource("/goat-scores.events");
+                source.onmessage = event => {
+                    if (source !== stream) return;
+                    try {
+                        const {totals, stale} = JSON.parse(event.data);
+                        if (renderScores(totals, stale !== false)) lastPush = Date.now();
+                    } catch { /* Keep the last good scores and fall back to JSON. */ }
+                };
+            }
+            document.addEventListener("visibilitychange", connectScores);
+            connectScores();
+            setInterval(updateScores, 4000);
         }
 
         if (!window.NostrTools) {

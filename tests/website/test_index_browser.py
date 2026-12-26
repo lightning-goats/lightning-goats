@@ -138,6 +138,21 @@ class IndexBrowserTests(unittest.TestCase):
         self.page.locator("#zapCreateButton").click()
         self.page.wait_for_function("!document.getElementById('zapCreateButton').disabled")
 
+    def test_portraits_and_scores_use_the_correct_goats(self):
+        totals = dict(rowan=19, newton=45, dexter=70, cosmo=91, nova=0)
+        self.page.route("**/goat-scores.json", lambda r: r.fulfill(json=totals))
+        self.open()
+        self.page.wait_for_selector("#scoreInfo:visible")
+        self.assertIn("total sats received", self.page.locator("#scoreInfo").inner_text())
+        for goat, amount in totals.items():
+            figure = self.page.locator(f'.goats figure:has(img[src="/images/{goat}.png"])')
+            self.assertEqual(figure.locator(".goat-score").inner_text(), f"{amount} sats")
+            photo = figure.locator("span")
+            box = photo.bounding_box()
+            self.assertGreater(box["width"], box["height"])
+            self.assertEqual(photo.evaluate("el => getComputedStyle(el).borderRadius"), "14px")
+        self.assertFalse(self.invoices or self.cashu_requests or self.errors)
+
     def test_goat_lightning_codes_match_portraits_and_wallet_links(self):
         self.open()
         goats = ("cosmo", "dexter", "newton", "nova", "rowan")

@@ -1,0 +1,7 @@
+        location = /goat-scores.json {
+            if ($request_uri != /goat-scores.json) { return 404; }
+            limit_except GET { deny all; }
+            disable_symlinks on;
+            alias /var/cache/lightning-goats-scores/scores.json;
+            default_type application/json;
+        }

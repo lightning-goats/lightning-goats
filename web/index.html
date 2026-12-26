@@ -631,6 +631,8 @@
         .goat-address bdi {display:inline-block;max-width:100%}
         .goat-address:hover {text-decoration:underline}
         .goats .goat-address img {display:block;width:min(100%,10rem);aspect-ratio:1;border-radius:8px;background:white;image-rendering:pixelated;margin:10px auto}
+        .goat-score {display:block;font-weight:650;font-size:.93rem;font-variant-numeric:tabular-nums;color:#ffce43;line-height:1.5}
+        #scoreInfo {margin:0 0 18px;font-size:.86rem;color:#c4c6c3}
         #goatQrHint {margin:12px 0 0;color:#c4c6c3;font-size:.92rem}
         @media(max-width:860px) {
             .goats.has-addresses figure {flex-basis:calc((100% - 20px) / 3)}
@@ -641,7 +643,6 @@
             .goat-address {font-size:.77rem}
         }
         .goats figure {flex:1;text-align:center;margin:0}
-        .goats img {width:min(90%,112px);height:auto;border-radius:50%}
         .goats figcaption {font-weight:600;margin-top:6px}
         #herd details {padding:16px 0;border-top:1px solid #333}
         #herd summary {font-weight:650}
@@ -681,8 +682,10 @@
         @media(max-width:375px){.watch-links {gap:6px;font-size:.76rem}.watch-links .subscribe{padding:7px}.goats figcaption{font-size:.68rem}}
         #chatPane[hidden],#feedPanel[hidden] {display:none!important}
         .goats figure {display:flex;flex-direction:column;align-items:center}
-        .goats figure span {width:min(90%,112px);aspect-ratio:1;overflow:hidden;border-radius:50%}
-        .goats figure > span img {width:100%;transform:scale(1.24)}
+        .goats figure > span {width:min(100%,12rem);aspect-ratio:4/3;overflow:hidden;border-radius:14px}
+        .goats figure > span img {display:block;width:100%;height:100%;object-fit:cover}
+        .goats img:is([src$="/nova.png"],[src$="/dexter.png"],[src$="/rowan.png"]) {object-position:center top}
+        .goats img[src$="/newton.png"] {object-position:center 28%}
         @media(min-width:1160px) {
             .presets {width:auto;gap:5px}
             .presets button {padding:6px 9px}
@@ -724,7 +727,6 @@
             .media-grid {gap:1.25rem}
             .feed-panel {padding:1rem}
             .feed-panel-actions,.presets {gap:.5rem}
-            .goats figure span {width:min(90%,7rem)}
         }
         @media (max-width:880px) {
             .media-grid {grid-template-columns:minmax(0,1fr)}
@@ -885,6 +887,7 @@
                 <figure><span><img loading="lazy" width="84" height="84" src="/images/nova.png" decoding="async" alt="Nova the goat"></span><figcaption>Nova</figcaption></figure>
                 <figure><span><img loading="lazy" width="84" height="84" src="/images/rowan.png" decoding="async" alt="Rowan the goat"></span><figcaption>Rowan</figcaption></figure>
             </div>
+            <p id="scoreInfo" hidden></p>
             <h2 class="h5 fw-bold mt-4">Watching and feeding the goats</h2>
             <details id="watching"><summary>When can I watch the live goat cam?</summary>
                 <p>Lightning Goats broadcasts during daylight hours. Press play above to watch Cosmo, Dexter, Newton, Nova and Rowan. If the camera is offline, browse <a class="link-warning" href="https://www.youtube.com/@lightning-goats/streams">past broadcasts on YouTube</a>.</p>
@@ -1170,6 +1173,7 @@
             const herd = document.querySelector("#herd .goats");
             herd.classList.add("has-addresses");
             document.getElementById("goatQrHint").hidden = false;
+            const scores = new Map();
             for (const caption of herd.querySelectorAll("figcaption")) {
                 const goat = caption.textContent.trim().toLowerCase();
                 if (!["cosmo", "dexter", "newton", "nova", "rowan"].includes(goat)) continue;
@@ -1189,8 +1193,38 @@
                 const domain = document.createElement("bdi");
                 domain.textContent = "lightning-goats.com";
                 link.append(image, goat + "@", document.createElement("wbr"), domain);
-                caption.append(link);
+                const score = document.createElement("strong");
+                score.className = "goat-score";
+                score.textContent = "—";
+                scores.set(goat, score);
+                caption.append(score, link);
             }
+            const info = document.getElementById("scoreInfo");
+            async function updateScores() {
+                if (document.hidden) return;
+                try {
+                    const res = await fetch("/goat-scores.json", {
+                        cache:"no-store", credentials:"omit", redirect:"error", signal:AbortSignal.timeout(6000)
+                    });
+                    if (!res.ok) throw Error();
+                    const totals = await res.json();
+                    if (![...scores.keys()].every(key => Number.isSafeInteger(totals?.[key]) && totals[key] >= 0)) throw Error();
+                    for (const [goat, score] of scores) {
+                        const sats = totals[goat];
+                        score.textContent = sats.toLocaleString() + (sats === 1 ? " sat" : " sats");
+                    }
+                    const age = Date.parse(res.headers.get("Date")) - Date.parse(res.headers.get("Last-Modified"));
+                    const stale = !Number.isFinite(age) || age > 60000 ||
+                        ["STALE", "UPDATING"].includes(res.headers.get("X-Score-Cache"));
+                    info.textContent = "Each goat’s score is the total sats received at their address. Feeding the herd never reduces a score." +
+                        (stale ? " Showing the last available scores." : "");
+                } catch {
+                    info.textContent = "Score updates are temporarily unavailable.";
+                }
+                info.hidden = false;
+            }
+            updateScores();
+            setInterval(updateScores, 15000);
         }
 
         if (!window.NostrTools) {

@@ -2,6 +2,10 @@
 
 See the [public viewer and agent service](deployment/public-agents.md) for MCP, Nostr and Archon integration.
 
+For Agoric Memory, start with the [HOME agent prompt](deployment/home-agoric-memory-agent-prompt.md).
+The [master goal](planning/agoric-memory-master-goal.md) defines the shared protocol,
+the Lightning Goats pilot, the LEX and marketplace adapters, and the LG1 handoff.
+
 The [HOME stateful-services cutover plan](deployment/home-stateful-cutover.md)
 proposes running the Goats ledger and workers beside the existing HOME mint
 with Nginx on the VPS as the public edge. The

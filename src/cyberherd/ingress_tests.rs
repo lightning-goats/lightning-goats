@@ -2141,3 +2141,91 @@ async fn nutzap_destination_follows_signed_outbox_and_keeps_wallet_key_distinct(
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn new_member_repost_explains_missing_lud16_or_joins_with_address() {
+    use super::membership::Decision;
+    for has_address in [false, true] {
+        let f = Fixture::new().await;
+        let profile = if has_address {
+            f.profile(2)
+        } else {
+            AuthenticatedProfile::parse(
+                signed(2, 0, f.now - 10, r#"{"name":"User 2"}"#, vec![]),
+                &public(2),
+                f.now,
+            )
+            .unwrap()
+        };
+        let repost = signed(
+            2,
+            6,
+            f.now - 1,
+            "",
+            vec![tag(&["e", &f.note.event().id]), tag(&["p", &f.owner])],
+        );
+        assert!(
+            social::stage(&f.store, &f.owner, repost, f.now)
+                .await
+                .unwrap()
+        );
+        let Step::Interaction(receipt) = f.run(Some(&profile), FeederAvailability::Ready).await
+        else {
+            panic!("signed repost must reach membership");
+        };
+        let transition = receipt.transition.unwrap();
+        let roster = f.store.snapshot(&f.owner).await.unwrap().roster;
+        assert_eq!(roster.active_count(), usize::from(has_address));
+        assert_eq!(f.core.feed_credit_sats().await.unwrap(), 0);
+        for catalog in [
+            super::templates::Catalog::legacy().unwrap(),
+            super::templates::Catalog::delivery_defaults().unwrap(),
+        ] {
+            f.store.seed_templates(&f.owner, &catalog).await.unwrap();
+        }
+        f.store.initialize_delivery(&f.owner, 0).await.unwrap();
+        while f
+            .store
+            .queue_next_delivery(&f.owner, &["wss://relay.example.com/".into()], f.now)
+            .await
+            .unwrap()
+        {}
+        let db = SqlitePool::connect(&f.database).await.unwrap();
+        let document: String = sqlx::query_scalar("SELECT document_json FROM delivery_messages")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let message: super::delivery::Rendered = serde_json::from_str(&document).unwrap();
+        assert_eq!(message.accepted, has_address);
+        assert_eq!(message.member, public(2));
+        let guide = "https://lightning-goats.com/agents/#onboarding";
+        if has_address {
+            assert_eq!(transition.decision, Decision::Joined);
+            assert!(roster.members[&public(2)].active);
+            assert_eq!(roster.awards[&public(2)].points(), 3);
+            assert_eq!(message.category, "kind_6_repost");
+            assert!(!message.overlay.contains(guide));
+            assert!(!message.nostr.contains(guide));
+        } else {
+            assert_eq!(transition.decision, Decision::MissingPayoutAddress);
+            assert_eq!(transition.social_points, 0);
+            assert_eq!(message.category, "cyber_herd_missing_payout_address");
+            for text in [&message.overlay, &message.nostr] {
+                for phrase in [
+                    "Lightning address",
+                    "same Nostr key",
+                    "lud16",
+                    "signed kind-0",
+                    "Verify",
+                    guide,
+                ] {
+                    assert!(text.contains(phrase), "{text}");
+                }
+                assert!(text.ends_with(guide));
+                for unrelated in ["full", "banned", "payment failed", "sats"] {
+                    assert!(!text.contains(unrelated), "{text}");
+                }
+            }
+        }
+    }
+}

@@ -34,6 +34,7 @@ pub fn audience(category: &str) -> Option<Audience> {
         | "cyber_herd_treats"
         | "cyber_herd_no_treats"
         | "cyber_herd_unadmitted"
+        | "cyber_herd_missing_payout_address"
         | "cyber_herd_delivery_failed"
         | "cyber_herd_unsubmitted"
         | "member_increase"

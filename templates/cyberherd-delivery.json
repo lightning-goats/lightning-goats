@@ -2,6 +2,9 @@
   "feeder_confirmed_unattributed": {
     "0": "⚡ The Lightning Goats have been fed! {difference_message}\n\nhttps://lightning-goats.com"
   },
+  "cyber_herd_missing_payout_address": {
+    "0": "🐐 {name}, you didn’t join the CyberHerd because we couldn’t find a valid Lightning address in your profile. Use the same Nostr key to publish your receiving address (name@domain) as lud16 in signed kind-0 metadata. Verify it, then retry a qualifying repost or like while space is open. https://lightning-goats.com/agents/#onboarding"
+  },
   "cyber_herd_unadmitted": {
     "0": "🐐 {name}, this interaction could not join the CyberHerd."
   },

@@ -123,6 +123,7 @@ fn interaction(event: &StoredEvent, catalog: &Catalog) -> Result<Option<Rendered
         (Decision::Full { .. }, Action::Like) => "kind_7_headbutt_failure",
         (Decision::Full { .. }, _) => "headbutt_failure",
         (Decision::BelowMinimum { .. }, _) => "join_below_minimum",
+        (Decision::MissingPayoutAddress, _) => "cyber_herd_missing_payout_address",
         _ => "cyber_herd_unadmitted",
     };
     let identity = conversation::identity(&event.owner, &i.pubkey, &i.source_id)?;
@@ -235,6 +236,10 @@ fn interaction(event: &StoredEvent, catalog: &Catalog) -> Result<Option<Rendered
         let Some(base) = catalog.render(category, &identity, values)? else {
             return Ok(None);
         };
+        // Score and capacity prompts would obscure the profile correction.
+        if t.decision == Decision::MissingPayoutAddress {
+            return Ok(Some(bounded(vec![base])?));
+        }
         let mut parts = vec![base];
         append(
             &mut parts,

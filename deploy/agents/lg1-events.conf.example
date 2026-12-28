@@ -1,0 +1,63 @@
+# Install inside the TLS server. Exact matches precede /agents/v1/.
+# lg-events-origin.conf must reuse the deployed, certificate-verified HOME
+# HTTPS upstream, peer binding, SNI, CA and proxy_pass without a URI suffix.
+
+    location = /agents/v1/events {
+        if ($host != lightning-goats.com) { return 421; }
+        if ($request_method != GET) { return 405; }
+        if ($request_uri !~ "^/agents/v1/events([?]|$)") { return 400; }
+        client_max_body_size 1k;
+        limit_req zone=lg_agent_clients burst=10 nodelay;
+        limit_req zone=lg_agent_total burst=20 nodelay;
+        limit_req_status 429;
+        limit_conn lg_event_ip 6;
+        limit_conn lg_event_total 44;
+        limit_conn_status 429;
+        access_log off;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Connection "";
+        proxy_set_header Last-Event-ID $http_last_event_id;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_next_upstream off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+        send_timeout 15s;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header X-Content-Type-Options nosniff always;
+        include /etc/nginx/snippets/lg-events-origin.conf;
+    }
+
+    location = /agents/v1/events/stream {
+        if ($host != lightning-goats.com) { return 421; }
+        if ($request_method != GET) { return 405; }
+        if ($request_uri !~ "^/agents/v1/events/stream([?]|$)") { return 400; }
+        client_max_body_size 1k;
+        limit_req zone=lg_agent_clients burst=10 nodelay;
+        limit_req zone=lg_agent_total burst=20 nodelay;
+        limit_req_status 429;
+        limit_conn lg_event_ip 2;
+        limit_conn lg_event_total 30;
+        limit_conn_status 429;
+        access_log off;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Connection "";
+        proxy_set_header Last-Event-ID $http_last_event_id;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_next_upstream off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+        send_timeout 15s;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header X-Content-Type-Options nosniff always;
+        include /etc/nginx/snippets/lg-events-origin.conf;
+    }

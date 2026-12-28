@@ -1,0 +1,38 @@
+[Unit]
+Description=Lightning Goats public events http
+After=lg-event-project.service
+
+[Service]
+User=lg-event-http
+RuntimeDirectory=lg-event-http
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lg-agent-events/serve_events.py
+DynamicUser=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=/var/lib/lightning-goats /var/lib/cyberherd
+Restart=always
+RestartSec=5
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+Nice=10
+CPUQuota=15%
+MemoryMax=96M
+TasksMax=5
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

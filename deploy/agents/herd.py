@@ -17,6 +17,9 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 # Isolated Python (-I) omits the service directory from the module search path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import social
+from event_contract import ARGS
+from urllib.parse import urlencode
+from http.client import HTTPConnection
 from websockets.sync.client import connect
 
 HOST = "lightning-goats.com"
@@ -287,11 +290,37 @@ tools.update(
 )
 
 
+def get_agent_events(**args):
+    # Fixed local nginx route to the same bounded HOME read. No client URL.
+    conn = HTTPConnection("127.0.0.1", 8012, timeout=2)
+    try:
+        conn.request(
+            "GET", "/agents/v1/events?" + urlencode(args), headers={"Host": HOST}
+        )
+        response = conn.getresponse()
+        if response.status in (200, 410):
+            return json.loads(response.read(262145))
+    except (OSError, ValueError):
+        pass
+    finally:
+        conn.close()
+    return {"stale": True, "retry_after": 15}
+
+
+tools["get_agent_events"] = (
+    "Read HOME events. Omit after for a current snapshot and cursor. Replay after cursor, "
+    "optionally by type and pubkey. Reset on gaps. Verify eligibility and outcomes independently. "
+    "No signing or execution. Live SSE is separate at /agents/v1/events/stream.",
+    get_agent_events,
+    ARGS,
+)
+
+
 def valid_args(args, fields):
     if (
         not isinstance(args, dict)
         or args.keys() - fields.keys()
-        or fields.keys() - args.keys() - {"did"}
+        or (fields is not ARGS and fields.keys() - args.keys() - {"did"})
     ):
         return False
     for name, v in args.items():
@@ -317,7 +346,9 @@ def catalog():
             "inputSchema": {
                 "type": "object",
                 "properties": props,
-                "required": [key for key in props if key != "did"],
+                "required": []
+                if props is ARGS
+                else [key for key in props if key != "did"],
                 "additionalProperties": False,
             },
             "annotations": {

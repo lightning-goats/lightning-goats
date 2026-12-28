@@ -29,3 +29,5 @@ python -m unittest discover -s tests/website -v
 2. Install `deploy/agents/herd.py`, `social.py` and the packages in `requirements.txt` into a root-owned service directory. The example unit uses `/opt/lightning-goats-agents` with isolated system Python. Use a root-owned versioned directory and an ExecStart override for upgrades. Keep the existing StateDirectory with its observations.
 3. Check the service on loopback port 8008 with the production Host header. Include `zones.conf.example` once in the nginx HTTP context and `locations.conf.example` in the TLS server. Keep request limits and existing API protections intact. Back up the active configuration, run `nginx -t` and reload only after the checks pass.
 4. Validate public files, all eight JSON reads and MCP initialization, tool discovery and unsigned drafts. Preserve the previous service and static release for rollback. Revert the affected root and service paths if checks fail. Never restore the financial ledger from a website backup.
+
+See [HOME events and LG1 rollout](agent-events.md) for replay, SSE, MCP compatibility and source coverage.

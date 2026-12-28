@@ -1,0 +1,17 @@
+# HTTP context. Only the local MCP worker needs this fixed read.
+server {
+    listen 127.0.0.1:8012;
+    server_name lightning-goats.com;
+    access_log off;
+    location = /agents/v1/events {
+        if ($request_method != GET) { return 405; }
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_connect_timeout 1s;
+        proxy_read_timeout 2s;
+        proxy_cache off;
+        include /etc/nginx/snippets/lg-events-origin.conf;
+    }
+    location / { return 404; }
+}

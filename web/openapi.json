@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lightning Goats",
-    "version": "1.0.0",
-    "description": "Public observations only. No invoice, payment or physical control. Poll at most every 15 seconds."
+    "version": "1.1.0",
+    "description": "Public observations only. No invoice, payment or physical control. Prefer the event stream. Poll state at most every 15 seconds."
   },
   "servers": [
     {
@@ -695,6 +695,540 @@
           },
           "429": {
             "description": "Wait a minute before retrying."
+          }
+        }
+      }
+    },
+    "/agents/v1/events": {
+      "get": {
+        "operationId": "getAgentEvents",
+        "summary": "Snapshot without after, otherwise exclusive replay",
+        "description": "Epoch cursor. Unix seconds. Save cursor after processing and deduplicate by id. Filters combine by AND. Limit defaults to 50. SSE has named events, snapshot, checkpoint, control, and 10 second heartbeat comments.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cyberherd.cycle_started",
+                "cyberherd.target_available",
+                "cyberherd.target_changed",
+                "cyberherd.target_removed",
+                "cyberherd.seat_opened",
+                "cyberherd.member_joined",
+                "cyberherd.member_displaced",
+                "cyberherd.interaction_credited",
+                "cyberherd.interaction_rejected",
+                "feeding.goal_opened",
+                "feeding.goal_updated",
+                "feeding.funded",
+                "feeding.queued",
+                "feeding.pending_confirmation",
+                "feeding.confirmed",
+                "reward.allocated",
+                "reward.settled",
+                "reward.skipped",
+                "reward.failed"
+              ]
+            }
+          },
+          {
+            "name": "pubkey",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public event feed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "const": 1
+                    },
+                    "cursor": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+                    },
+                    "more": {
+                      "type": "boolean"
+                    },
+                    "as_of": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "stale": {
+                      "const": false
+                    },
+                    "reset_required": {
+                      "const": false
+                    },
+                    "coverage": {
+                      "type": "object",
+                      "properties": {
+                        "since": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "oldest_after": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+                        },
+                        "head": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+                        },
+                        "targets": {
+                          "type": "string",
+                          "enum": [
+                            "sampled",
+                            "unknown"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "oldest_after",
+                        "head",
+                        "targets"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "snapshot": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "cycle_id": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "seats": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "members": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              }
+                            },
+                            "truncated": {
+                              "type": "boolean"
+                            },
+                            "targets": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "pattern": "^[0-9a-f]{64}$"
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "goals": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "goal_id": {
+                                    "type": "string",
+                                    "pattern": "^[0-9a-f]{24}$"
+                                  },
+                                  "target_sats": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "credited_sats": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "state": {
+                                    "type": "string",
+                                    "enum": [
+                                      "open",
+                                      "queued",
+                                      "pending_confirmation"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "goal_id",
+                                  "target_sats",
+                                  "credited_sats",
+                                  "state"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "cycle_id",
+                            "seats",
+                            "members",
+                            "truncated",
+                            "targets",
+                            "goals"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "events": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "version": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "const": 1
+                          },
+                          "id": {
+                            "type": "string",
+                            "pattern": "^lg:v1:[a-f0-9]{32}-[0-9]+$"
+                          },
+                          "cursor": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+                          },
+                          "sequence": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "cyberherd.cycle_started",
+                              "cyberherd.target_available",
+                              "cyberherd.target_changed",
+                              "cyberherd.target_removed",
+                              "cyberherd.seat_opened",
+                              "cyberherd.member_joined",
+                              "cyberherd.member_displaced",
+                              "cyberherd.interaction_credited",
+                              "cyberherd.interaction_rejected",
+                              "feeding.goal_opened",
+                              "feeding.goal_updated",
+                              "feeding.funded",
+                              "feeding.queued",
+                              "feeding.pending_confirmation",
+                              "feeding.confirmed",
+                              "reward.allocated",
+                              "reward.settled",
+                              "reward.skipped",
+                              "reward.failed"
+                            ]
+                          },
+                          "event_time": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "observed_at": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "cycle_id": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "goal_id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{24}$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "pubkey": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "nostr_event_id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "detail": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "target_kind": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "credited_sats": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "target_sats": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "gross_sats": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "net_sats": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          }
+                        },
+                        "required": [
+                          "version",
+                          "id",
+                          "cursor",
+                          "sequence",
+                          "type",
+                          "event_time",
+                          "observed_at",
+                          "cycle_id",
+                          "goal_id",
+                          "pubkey",
+                          "nostr_event_id",
+                          "detail"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "cursor",
+                    "more",
+                    "as_of",
+                    "stale",
+                    "reset_required",
+                    "coverage",
+                    "snapshot",
+                    "events"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid arguments"
+          },
+          "410": {
+            "description": "History gap. Synchronize again without after.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reset_required": {
+                      "const": true
+                    },
+                    "gap": {
+                      "const": true
+                    },
+                    "snapshot_url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reset_required",
+                    "gap",
+                    "snapshot_url"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Back off one minute"
+          },
+          "503": {
+            "description": "Data stale or unavailable. Retry later"
+          }
+        }
+      }
+    },
+    "/agents/v1/events/stream": {
+      "get": {
+        "operationId": "streamAgentEvents",
+        "summary": "Subscribe to public HOME events",
+        "description": "Epoch cursor. Unix seconds. Save cursor after processing and deduplicate by id. Filters combine by AND. Limit defaults to 50. SSE has named events, snapshot, checkpoint, control, and 10 second heartbeat comments.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cyberherd.cycle_started",
+                "cyberherd.target_available",
+                "cyberherd.target_changed",
+                "cyberherd.target_removed",
+                "cyberherd.seat_opened",
+                "cyberherd.member_joined",
+                "cyberherd.member_displaced",
+                "cyberherd.interaction_credited",
+                "cyberherd.interaction_rejected",
+                "feeding.goal_opened",
+                "feeding.goal_updated",
+                "feeding.funded",
+                "feeding.queued",
+                "feeding.pending_confirmation",
+                "feeding.confirmed",
+                "reward.allocated",
+                "reward.settled",
+                "reward.skipped",
+                "reward.failed"
+              ]
+            }
+          },
+          {
+            "name": "pubkey",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}-[0-9]{1,15}$"
+            },
+            "description": "Overrides after on SSE reconnect only."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public event feed",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid arguments"
+          },
+          "410": {
+            "description": "History gap. Synchronize again without after.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reset_required": {
+                      "const": true
+                    },
+                    "gap": {
+                      "const": true
+                    },
+                    "snapshot_url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reset_required",
+                    "gap",
+                    "snapshot_url"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Back off one minute"
+          },
+          "503": {
+            "description": "Data stale or unavailable. Retry later"
           }
         }
       }

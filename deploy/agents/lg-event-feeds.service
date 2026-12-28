@@ -1,0 +1,36 @@
+[Unit]
+Description=Lightning Goats public events feeds
+After=lightning-goats-receive.service
+
+[Service]
+User=lightning-goats
+RuntimeDirectory=lg-event-feeds
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lg-agent-events/project_events.py feeds
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+ReadOnlyPaths=/var/lib/lightning-goats
+Restart=always
+RestartSec=5
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+Nice=10
+CPUQuota=15%
+MemoryMax=96M
+TasksMax=5
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

@@ -20,7 +20,8 @@ async def check(url):
                 info = await session.initialize()
                 print(info.serverInfo.name, info.protocolVersion)
                 catalog = await session.list_tools()
-                assert len(catalog.tools) == 12
+                assert len(catalog.tools) >= 13
+                assert "get_agent_events" in {t.name for t in catalog.tools}
                 for item in catalog.tools:
                     assert item.annotations.readOnlyHint
                     args = {

@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+from event_contract import ARGS, TYPES
+
 text = {"type": "string"}
 uri = dict(text, format="uri")
 stamp = dict(text, format="date-time")
@@ -181,12 +183,117 @@ for path, operation, summary, schema in endpoints:
             {"name": "goal_id", "in": "path", "required": True, "schema": key}
         ]
     paths["/agents/v1/" + path] = {"get": op}
+
+event = obj(
+    version=dict(number, const=1),
+    id=dict(text, pattern="^lg:v1:[a-f0-9]{32}-[0-9]+$"),
+    cursor=ARGS["after"],
+    sequence=number,
+    type=dict(text, enum=TYPES),
+    event_time=maybe(number),
+    observed_at=number,
+    cycle_id=maybe(number),
+    goal_id=maybe(key),
+    pubkey=maybe(pub),
+    nostr_event_id=maybe(pub),
+    detail=dict(
+        type="object",
+        additionalProperties=False,
+        properties={
+            k: number
+            for k in (
+                "target_kind",
+                "credited_sats",
+                "target_sats",
+                "gross_sats",
+                "net_sats",
+            )
+        },
+    ),
+)
+snapshot = obj(
+    cycle_id=number,
+    seats=number,
+    members=dict(type="array", items=pub),
+    truncated=dict(type="boolean"),
+    targets=maybe(dict(type="object", additionalProperties=pub)),
+    goals=dict(
+        type="array",
+        items=obj(
+            goal_id=key,
+            target_sats=number,
+            credited_sats=number,
+            state=dict(text, enum=["open", "queued", "pending_confirmation"]),
+        ),
+    ),
+)
+page = obj(
+    version=dict(number, const=1),
+    cursor=ARGS["after"],
+    more=dict(type="boolean"),
+    as_of=number,
+    stale=dict(const=False),
+    reset_required=dict(const=False),
+    coverage=obj(
+        since=number,
+        oldest_after=ARGS["after"],
+        head=ARGS["after"],
+        targets=dict(text, enum=["sampled", "unknown"]),
+    ),
+    snapshot=maybe(snapshot),
+    events=dict(type="array", maxItems=100, items=event),
+)
+for live in (False, True):
+    params = [{"name": k, "in": "query", "schema": v} for k, v in ARGS.items()]
+    if live:
+        params.append(
+            {
+                "name": "Last-Event-ID",
+                "in": "header",
+                "schema": ARGS["after"],
+                "description": "Overrides after on SSE reconnect only.",
+            }
+        )
+    paths["/agents/v1/events" + ("/stream" if live else "")] = {
+        "get": dict(
+            operationId="streamAgentEvents" if live else "getAgentEvents",
+            summary="Subscribe to public HOME events"
+            if live
+            else "Snapshot without after, otherwise exclusive replay",
+            description="Epoch cursor. Unix seconds. Save cursor after processing and deduplicate by id. Filters combine by AND. Limit defaults to 50. SSE has named events, snapshot, checkpoint, control, and 10 second heartbeat comments.",
+            parameters=params,
+            responses={
+                "200": dict(
+                    description="Public event feed",
+                    content={"text/event-stream": {"schema": text}}
+                    if live
+                    else {"application/json": {"schema": page}},
+                ),
+                "400": dict(description="Invalid arguments"),
+                "410": dict(
+                    description="History gap. Synchronize again without after.",
+                    content={
+                        "application/json": {
+                            "schema": obj(
+                                reset_required=dict(const=True),
+                                gap=dict(const=True),
+                                snapshot_url=text,
+                            )
+                        }
+                    },
+                ),
+                "429": dict(description="Back off one minute"),
+                "503": dict(description="Data stale or unavailable. Retry later"),
+            },
+        )
+    }
+
 spec = dict(
     openapi="3.1.0",
     info=dict(
         title="Lightning Goats",
-        version="1.0.0",
-        description="Public observations only. No invoice, payment or physical control. Poll at most every 15 seconds.",
+        version="1.1.0",
+        description="Public observations only. No invoice, payment or physical control. Prefer the event stream. Poll state at most every 15 seconds.",
     ),
     servers=[dict(url="https://lightning-goats.com")],
     paths=paths,

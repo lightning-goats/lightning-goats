@@ -1,2 +1,4 @@
 limit_req_zone $binary_remote_addr zone=lg_agent_clients:2m rate=60r/m;
 limit_req_zone $server_name zone=lg_agent_total:1m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=lg_event_ip:1m;
+limit_conn_zone $server_name zone=lg_event_total:1m;

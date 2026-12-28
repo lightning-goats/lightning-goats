@@ -1,0 +1,15 @@
+        location ~ ^/agents/v1/events(/stream)?$ {
+            if ($request_method != GET) { return 405; }
+            if ($request_uri !~ "^/agents/v1/events(/stream)?([?]|$)") { return 400; }
+            proxy_pass_request_headers off;
+            proxy_pass_request_body off;
+            proxy_set_header Content-Length "";
+            proxy_set_header Connection "";
+            proxy_set_header Last-Event-ID $http_last_event_id;
+            proxy_buffering off;
+            proxy_cache off;
+            gzip off;
+            proxy_read_timeout 25s;
+            send_timeout 15s;
+            proxy_pass http://127.0.0.1:8011;
+        }

@@ -6,6 +6,7 @@ import threading
 import time
 from http.client import HTTPSConnection
 
+import evidence
 import nostr_sdk as ns
 from websockets.sync.client import connect
 
@@ -136,13 +137,16 @@ def poll():
     last = 0
     while True:
         try:
-            fresh = project(fetch("lightning-goats.com", "/api/v1/cyberherd"))
+            raw = fetch("lightning-goats.com", "/api/v1/cyberherd")
+            fresh = project(raw)
             if fresh["generated_at"] < last:
                 raise ValueError()
             last = fresh["generated_at"]
             report = fresh
+            evidence.capture(raw, fresh)
         except Exception:
             report = {}
+            evidence.capture(None, None)
         time.sleep(15)
 
 
@@ -258,6 +262,8 @@ def accept(e):
         return [t[1] for t in e["tags"] if len(t) > 1 and t[0] == k]
 
     key = e["pubkey"]
+    if key == OWNER and e["kind"] in (1, 1311):
+        evidence.public_notice(e)
     r = room()
     if e["kind"] == 1311:
         if not r or tags("a") != [r] or time.time() - e["created_at"] > 3600:
@@ -279,6 +285,8 @@ def accept(e):
             return
     else:
         return
+    if e["kind"] in (6, 7, 16):
+        evidence.reaction(e, tags("e")[0])
     if tags("bot") != ["true"] or tags("client") != ["Lightning Goats Agent"]:
         return
     did = tags("archon")
@@ -329,17 +337,26 @@ def chat():
 
 def read_relay(relay):
     r = current()
-    if not r.get("targets"):
-        return
     coord = room()
     filters = [
         {
             "kinds": [6, 7, 16],
-            "#e": [x["event_id"] for x in r["targets"]],
+            "#e": [x["event_id"] for x in r.get("targets", [])],
             "since": int(time.time()) - 86400,
             "limit": 30,
         }
     ]
+    if not r.get("targets"):
+        filters = []
+    filters.append(
+        {
+            "authors": [OWNER],
+            "kinds": [1, 1311],
+            "#t": ["CyberHerd"],
+            "since": int(time.time()) - 86400,
+            "limit": 20,
+        }
+    )
     if coord:
         filters.append(
             {
@@ -359,7 +376,7 @@ def read_relay(relay):
     ) as ws:
         ws.send(json.dumps(["REQ", "herd", *filters]))
         end = time.monotonic() + 6
-        for _ in range(70):
+        for _ in range(90):
             result = json.loads(ws.recv(timeout=max(0, end - time.monotonic())))
             if result == ["EOSE", "herd"]:
                 if coord:

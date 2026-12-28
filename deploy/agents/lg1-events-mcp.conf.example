@@ -5,6 +5,9 @@ server {
     access_log off;
     location = /agents/v1/events {
         if ($request_method != GET) { return 405; }
+        if ($host != lightning-goats.com) { return 421; }
+        if ($request_uri !~ "^/agents/v1/events([?]|$)") { return 400; }
+        proxy_next_upstream off;
         proxy_pass_request_headers off;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";

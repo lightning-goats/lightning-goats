@@ -3,7 +3,7 @@
   "info": {
     "title": "Lightning Goats",
     "version": "1.1.0",
-    "description": "Public observations only. No invoice, payment or physical control. Prefer the event stream. Poll state at most every 15 seconds."
+    "description": "Public observations only. Start at https://lightning-goats.com/agents/ for zero-sat CyberHerd participation. Discover the separate read-only MCP tools via tools/list at /mcp. No invoice, wallet or physical control. Prefer standalone SSE or get_agent_events replay. Wait at least 15 seconds between state polls."
   },
   "servers": [
     {
@@ -14,7 +14,7 @@
     "/agents/v1/status": {
       "get": {
         "operationId": "getFeedingGoal",
-        "summary": "Current goal and feeder state. Only open allows a suggestion.",
+        "summary": "Read cycle.goal_id and remaining_sats when present. Only open allows a suggestion. This is a feeding goal, separate from the membership cycle.",
         "responses": {
           "200": {
             "description": "Public observation",
@@ -229,7 +229,7 @@
     "/agents/v1/feedings/{goal_id}": {
       "get": {
         "operationId": "checkFeedingConfirmation",
-        "summary": "Shared physical feeding only. Never retry a payment based on unknown.",
+        "summary": "Shared dispenser confirmation only. Unknown is inconclusive. Use get_feeding_evidence over MCP for stages. Reconcile any wallet credit locally.",
         "responses": {
           "200": {
             "description": "Public observation",
@@ -295,7 +295,7 @@
     "/agents/v1/cyberherd": {
       "get": {
         "operationId": "getCyberHerd",
-        "summary": "Public standings and membership availability",
+        "summary": "Current seats, provisional shares and entry minimum. Compare amount_sats for displacement. Use get_cyberherd_member_state over MCP for per-key awards, cycle and allocation.",
         "responses": {
           "200": {
             "description": "Public observation",
@@ -431,6 +431,16 @@
                       "additionalProperties": false
                     }
                   ]
+                },
+                "example": {
+                  "availability": "ready",
+                  "generated_at": 1798467245,
+                  "capacity": 3,
+                  "total_members": 0,
+                  "minimum_sats": 10,
+                  "targets": [],
+                  "targets_known": true,
+                  "members": []
                 }
               }
             }
@@ -444,7 +454,7 @@
     "/agents/v1/targets": {
       "get": {
         "operationId": "getCyberHerdTargets",
-        "summary": "Current public targets, nullable on outage",
+        "summary": "Use a current event_id only when ready. Like once for 1 point or repost once for 3 per key per cycle. The agent draft tools cannot repost kind 9041.",
         "responses": {
           "200": {
             "description": "Public observation",

@@ -64,6 +64,42 @@ class Project(unittest.TestCase):
             (p.OWNER, self.view["roster"]["cycle"], kind, json.dumps(payload)),
         )
 
+    def test_delayed_repost_reconnect(self):
+        import evidence
+
+        reaction = "c" * 64
+        self.view["roster"].update(cycle=49, total_members=0, members=[])
+        self.add("cycle_reset", cycle_start=1)
+        cursor = s.replay(self.sync(), 100, dict(limit=50))[1]["cursor"]
+        args = dict(after=cursor, limit=50)
+        with patch.dict(evidence.observed, clear=True), patch.dict(
+            evidence.notices, clear=True
+        ):
+            self.assertEqual(evidence.interaction(reaction)["state"], "unknown")
+            self.assertEqual(s.replay(self.sync(), 100, args)[1]["events"], [])
+            self.view["roster"].update(total_members=1, members=[dict(pubkey=A)])
+            self.add(
+                "interaction",
+                interaction=dict(pubkey=A, occurred_at=2, source_id="nostr:" + reaction),
+                transition=dict(decision="Joined", spots_remaining=1),
+                snapshot=dict(settings=dict(max_members=2)),
+            )
+            batch = self.sync()
+            page = s.replay(batch, 100, args)[1]
+            reconnect = s.replay(batch, 100, args)[1]
+            credits = {
+                row["id"]
+                for row in page["events"] + reconnect["events"]
+                if row["type"] == "cyberherd.interaction_credited"
+                and row["nostr_event_id"] == reaction
+                and row["cycle_id"] == 49
+                and row["pubkey"] == A
+            }
+            self.assertEqual(len(credits), 1)
+            self.assertEqual(evidence.interaction(reaction)["state"], "unknown")
+            args["after"] = page["cursor"]
+            self.assertEqual(s.replay(batch, 100, args)[1]["events"], [])
+
     def test_membership(self):
         self.view["roster"].update(cycle=2, total_members=0, members=[])
         self.add("cycle_reset", cycle_start=10)

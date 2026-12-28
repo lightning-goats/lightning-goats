@@ -1,0 +1,36 @@
+{
+  "treats": [
+    "{name} has received a reward of {new_amount} sats from the ⚡ CyberHerd ⚡ distribution.\n\n https://lightning-goats.com\n\n",
+    "A distribution of {new_amount} sats has been sent to {name} as part of their ⚡ CyberHerd ⚡ membership.\n\n https://lightning-goats.com\n\n",
+    "Transaction notice: {name} has been credited with {new_amount} sats from the ⚡ CyberHerd ⚡ reward protocol.\n\n https://lightning-goats.com\n\n",
+    "{name} has received a {new_amount} sat distribution, courtesy of the ⚡ CyberHerd ⚡.\n\n https://lightning-goats.com\n\n",
+    "As a member of the ⚡ CyberHerd ⚡, {name} has been allocated {new_amount} sats.\n\n https://lightning-goats.com\n\n",
+    "Deposit confirmed: {new_amount} sats have been transferred to {name} from the ⚡ CyberHerd ⚡ system.\n\n https://lightning-goats.com\n\n",
+    "Your ⚡ CyberHerd ⚡ reward has been processed: {name} receives {new_amount} sats.\n\n https://lightning-goats.com\n\n",
+    "Reward unlocked: {name} has earned {new_amount} sats through ⚡ CyberHerd ⚡ participation.\n\n https://lightning-goats.com\n\n",
+    "Your wallet balance has increased, {name}. {new_amount} sats received from the ⚡ CyberHerd ⚡.\n\n https://lightning-goats.com\n\n",
+    "🍬 Treats delivered! {name} received {new_amount:g} sats from the ⚡ CyberHerd ⚡. A little something for your side of the trough!\n\n https://lightning-goats.com/leaderboard",
+    "🐐 {name} got a bite of this round's treats: {new_amount:g} sats from the ⚡ CyberHerd ⚡ have landed in your wallet!\n\n https://lightning-goats.com/leaderboard",
+    "⚡ CyberHerd ⚡ snack delivery for {name}! {new_amount:g} sats received — the big goats left you a bite this time. 🍬\n\n https://lightning-goats.com/leaderboard",
+    "🐐 A share of the treat bucket made it to {name}! {new_amount:g} sats received from this ⚡ CyberHerd ⚡ distribution.\n\n https://lightning-goats.com/leaderboard",
+    "🍬 Your place at the trough paid off, {name}! The ⚡ CyberHerd ⚡ sent {new_amount:g} sats your way. Thanks for running with the herd!\n\n https://lightning-goats.com/leaderboard",
+    "🐐 The ⚡ CyberHerd ⚡ shared its snacks with {name}: {new_amount:g} sats delivered! Enjoy your bite of this round's treats.\n\n https://lightning-goats.com/leaderboard"
+  ],
+  "no_treats": [
+    "🐐 The big goats ate all the food this round, {name}! Your ⚡ CyberHerd ⚡ share was too small to send this time.\n\n https://lightning-goats.com/leaderboard",
+    "🐐 The big goats reached the treat bucket first, {name}! Your ⚡ CyberHerd ⚡ share was too small for a payment this round.\n\n https://lightning-goats.com/leaderboard",
+    "🐐 The big goats gobbled up this round's treats, {name}! Your ⚡ CyberHerd ⚡ slice was too small to send this time.\n\n https://lightning-goats.com/leaderboard",
+    "🐐 A few hungry goats beat you to the trough, {name}! Your ⚡ CyberHerd ⚡ share didn't reach the minimum needed to send a treat this round.\n\n https://lightning-goats.com/leaderboard",
+    "🐐 The big goats licked the bowl clean, {name}! Your ⚡ CyberHerd ⚡ share was too small to send in this distribution.\n\n https://lightning-goats.com/leaderboard",
+    "🐐 The biggest appetites got the bites this round, {name}! Your ⚡ CyberHerd ⚡ share was below the amount we could send as a treat.\n\n https://lightning-goats.com/leaderboard"
+  ],
+  "delivery_failed": [
+    "🐐 A treat payment for {name} was not confirmed as delivered this round."
+  ],
+  "unsubmitted": [
+    "🐐 No treat payment was sent to {name} this round."
+  ],
+  "treat_breakdown": [
+    "Your points this round:\n⚡ Zaps: {zap_sats} sats → {zap_points} points\n🔁 Repost: {repost_points} points\n❤️ Like: {like_points} points\nTotal: {total_points} points · Treat share: {share_percent}%"
+  ]
+}

@@ -48,7 +48,7 @@ endpoints = [
     (
         "status",
         "getFeedingGoal",
-        "Current goal and feeder state. Only open allows a suggestion.",
+        "Read cycle.goal_id and remaining_sats when present. Only open allows a suggestion. This is a feeding goal, separate from the membership cycle.",
         {"oneOf": [normal, missing]},
     ),
     (
@@ -72,7 +72,7 @@ endpoints = [
     (
         "feedings/{goal_id}",
         "checkFeedingConfirmation",
-        "Shared physical feeding only. Never retry a payment based on unknown.",
+        "Shared dispenser confirmation only. Unknown is inconclusive. Use get_feeding_evidence over MCP for stages. Reconcile any wallet credit locally.",
         obj(
             goal_id=key,
             result=dict(text, enum=["confirmed", "unknown"]),
@@ -104,13 +104,13 @@ endpoints.extend(
         (
             "cyberherd",
             "getCyberHerd",
-            "Public standings and membership availability",
+            "Current seats, provisional shares and entry minimum. Compare amount_sats for displacement. Use get_cyberherd_member_state over MCP for per-key awards, cycle and allocation.",
             {"oneOf": [roster, obj(availability=dict(text, const="unknown"))]},
         ),
         (
             "targets",
             "getCyberHerdTargets",
-            "Current public targets, nullable on outage",
+            "Use a current event_id only when ready. Like once for 1 point or repost once for 3 per key per cycle. The agent draft tools cannot repost kind 9041.",
             obj(
                 generated_at=maybe(number),
                 availability=text,
@@ -182,8 +182,18 @@ for path, operation, summary, schema in endpoints:
         op["parameters"] = [
             {"name": "goal_id", "in": "path", "required": True, "schema": key}
         ]
+    if path == "cyberherd":
+        op["responses"]["200"]["content"]["application/json"]["example"] = {
+            "availability": "ready",
+            "generated_at": 1798467245,
+            "capacity": 3,
+            "total_members": 0,
+            "minimum_sats": 10,
+            "targets": [],
+            "targets_known": True,
+            "members": [],
+        }
     paths["/agents/v1/" + path] = {"get": op}
-
 event = obj(
     version=dict(number, const=1),
     id=dict(text, pattern="^lg:v1:[a-f0-9]{32}-[0-9]+$"),
@@ -293,7 +303,7 @@ spec = dict(
     info=dict(
         title="Lightning Goats",
         version="1.1.0",
-        description="Public observations only. No invoice, payment or physical control. Prefer the event stream. Poll state at most every 15 seconds.",
+        description="Public observations only. Start at https://lightning-goats.com/agents/ for zero-sat CyberHerd participation. Discover the separate read-only MCP tools via tools/list at /mcp. No invoice, wallet or physical control. Prefer standalone SSE or get_agent_events replay. Wait at least 15 seconds between state polls.",
     ),
     servers=[dict(url="https://lightning-goats.com")],
     paths=paths,

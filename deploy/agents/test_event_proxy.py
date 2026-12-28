@@ -100,6 +100,9 @@ class Edge(unittest.IsolatedAsyncioTestCase):
                 uwsgi_temp_path {path}/uwsgi;
                 {snippet("zones")}
                 server {{ listen 127.0.0.1:{home}; proxy_http_version 1.1;
+                    if ($http_cookie != "") {{ return 403; }}
+                    if ($http_authorization != "") {{ return 403; }}
+                    if ($content_length != "") {{ return 403; }}
                     {home_conf}
                     location / {{ return 404; }}
                 }}
@@ -133,7 +136,18 @@ class Edge(unittest.IsolatedAsyncioTestCase):
                     events=[],
                 )
                 p.publish(s.PUBLIC, data)
-                snap = (await client.get(s.ROOT)).json()
+                synced = await client.request(
+                    "GET",
+                    s.ROOT,
+                    headers={"Cookie": "fixture=1", "Authorization": "fixture"},
+                    content=b"fixture",
+                )
+                self.assertEqual(synced.status_code, 200)
+                self.assertEqual(synced.headers["referrer-policy"], "no-referrer")
+                self.assertEqual(synced.headers["cache-control"], "no-store")
+                self.assertEqual(synced.headers["x-content-type-options"], "nosniff")
+                self.assertNotIn("access-control-allow-credentials", synced.headers)
+                snap = synced.json()
                 cursor = snap["cursor"]
                 with patch.object(
                     herd,
@@ -206,6 +220,8 @@ class Edge(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(s.ROOT)).status_code, 405)
                 os.utime(s.PUBLIC, (1, 1))
                 self.assertEqual((await client.get(s.ROOT)).status_code, 503)
+                burst = [await client.get(s.ROOT) for _ in range(15)]
+                self.assertIn(429, [r.status_code for r in burst])
         finally:
             proc.terminate()
             proc.wait(timeout=3)

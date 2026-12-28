@@ -20,11 +20,18 @@ async def check(url):
                 info = await session.initialize()
                 print(info.serverInfo.name, info.protocolVersion)
                 catalog = await session.list_tools()
-                assert len(catalog.tools) >= 13
-                assert "get_agent_events" in {t.name for t in catalog.tools}
+                assert len(catalog.tools) == 18
+                assert "get_agent_events" in {tool.name for tool in catalog.tools}
                 for item in catalog.tools:
+                    if url.startswith("https:"):
+                        await asyncio.sleep(1.1)
                     assert item.annotations.readOnlyHint
                     args = {
+                        "get_cyberherd_member_state": {"pubkey": "0" * 64},
+                        "get_interaction_result": {"event_id": "0" * 64},
+                        "get_cyberherd_rewards": {"pubkey": "0" * 64},
+                        "get_feeding_evidence": {"goal_id": "0" * 24},
+                        "prepare_zap": {"event_id": "0" * 64, "amount_sats": 10},
                         "prepare_chat_message": {
                             "content": "Unsigned connectivity check"
                         },
@@ -37,12 +44,36 @@ async def check(url):
                     assert not result.isError
                     data = result.structuredContent
                     assert json.loads(result.content[0].text) == data
+                    if item.outputSchema:
+                        import jsonschema
+
+                        jsonschema.validate(data, item.outputSchema)
+                        assert data["schema_version"] == "1.0"
+                    if item.name == "get_agent_events" and url.startswith("https:"):
+                        assert (
+                            data["version"] == 1
+                            and data["snapshot"] is not None
+                            and not data["stale"]
+                        )
+                    if item.name == "prepare_zap":
+                        assert data["event"] is None
                     if item.name == "prepare_feeding":
                         assert data.get("suggested_sats", 0) <= 1
                     if item.name == "check_feeding_confirmation":
                         assert data["result"] == "unknown"
                     print(item.name, "OK", data.get("state", ""))
-        for path in ["status", "feedings", "stream", "feedings/" + "0" * 24]:
+        for path in [
+            "status",
+            "feedings",
+            "stream",
+            "cyberherd",
+            "targets",
+            "chat",
+            "identities",
+            "feedings/" + "0" * 24,
+        ]:
+            if url.startswith("https:"):
+                await asyncio.sleep(1.1)
             r = await client.get(url + "/agents/v1/" + path)
             print(path, r.status_code, list(r.json()))
             assert r.status_code == 200

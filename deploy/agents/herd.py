@@ -1,25 +1,25 @@
 """Read-only public mirror. Only background readers contact upstream services."""
 
 import hashlib
-import sys
-
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from http.client import HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from urllib.parse import urlencode
 from pathlib import Path
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 # Isolated Python (-I) omits the service directory from the module search path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contracts
+import evidence
 import social
 from event_contract import ARGS
-from urllib.parse import urlencode
-from http.client import HTTPConnection
 from websockets.sync.client import connect
 
 HOST = "lightning-goats.com"
@@ -106,6 +106,7 @@ def read_status():
 
 
 def record(event):
+    evidence.overlay(event)
     global history
     if (
         event.get("source_type") != "feeder_confirmed"
@@ -117,7 +118,7 @@ def record(event):
     key = label(event["feed_cycle_id"])
     if any(item["goal_id"] == key for item in history):
         return
-    rows = [dict(goal_id=key, observed_at=utc())] + history[:19]
+    rows = [evidence.confirmation(event, key, utc())] + history[:19]
     tmp = STORE.with_suffix(".tmp")
     tmp.write_text(json.dumps(rows))
     tmp.replace(STORE)
@@ -172,7 +173,9 @@ def snapshot():
 def feedings():
     return dict(
         connected_since=watching_since,
-        confirmations=history,
+        confirmations=[
+            dict(goal_id=x["goal_id"], observed_at=x["observed_at"]) for x in history
+        ],
         note="Shared physical feedings observed here, newest first. Gaps possible. No payment attribution.",
     )
 
@@ -210,12 +213,12 @@ def stream():
 
 tools = {
     "get_herd_status": (
-        "Read shared feeder availability and current sats. No wallet data.",
+        "Read feeder state and remaining sats. The goal is distinct from the CyberHerd membership cycle. No wallet access.",
         snapshot,
         {},
     ),
     "get_feeding_goal": (
-        "Read the shared goal and its public goal_id. Save it before checkout.",
+        "Save cycle.goal_id and remaining_sats when a goal exists. Only an open goal allows a suggestion. Track the ID with get_feeding_evidence.",
         snapshot,
         {},
     ),
@@ -230,7 +233,7 @@ tools = {
         {},
     ),
     "check_feeding_confirmation": (
-        "Look up a shared goal. Unknown never means retry a payment.",
+        "Check a shared feeding only. Unknown never means retry a payment. Reconcile rewards with local wallet receipts.",
         confirm,
         {"goal_id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}},
     ),
@@ -250,12 +253,12 @@ optional_did = {
 tools.update(
     {
         "get_cyberherd": (
-            "Read the current CyberHerd standings, membership capacity and minimum qualifying zap.",
+            "Read active seats, minimum_sats, points and provisional shares. Lowest amount_sats determines seat vulnerability. See get_cyberherd_member_state for allocation and awards.",
             social.standings,
             {},
         ),
         "get_cyberherd_targets": (
-            "Get current eligible event IDs, stream coordinate and relay hints. Never guess stale IDs.",
+            "Read current targets for free participation or an optional authorized zap. Wait unless ready with a current target.",
             social.targets,
             {},
         ),
@@ -278,12 +281,50 @@ tools.update(
             },
         ),
         "prepare_reaction": (
-            "Draft one like or repost of a current CyberHerd target for local signing. Does not post.",
+            "Draft a disclosed repost (3 points) or like (1), each once per key per cycle. Use a valid profile lud16 for free entry. Review and sign locally. No posting. Check the signed event ID with get_interaction_result.",
             social.draft,
             {
                 "action": {"type": "string", "enum": ["like", "repost"]},
                 "event_id": {"type": "string", "pattern": "^" + social.KEY + "$"},
                 "did": optional_did,
+            },
+        ),
+    }
+)
+
+
+tools.update(
+    {
+        "get_cyberherd_member_state": (
+            "Observe current membership, awards, targets, provisional share and the separately sampled feeding goal. Points weight rewards. Lowest zap total risks displacement. Absent awards and next reset can be unknown.",
+            lambda pubkey: evidence.member(snapshot, pubkey),
+            {"pubkey": contracts.K},
+        ),
+        "get_interaction_result": (
+            "Look up a signed social event ID. Exact public HOME overlay matches can establish credit or rejection. Relay observation alone does not. Never repeat on unknown.",
+            evidence.interaction,
+            {"event_id": contracts.K},
+        ),
+        "get_cyberherd_rewards": (
+            "Read up to 10 signed public reward notices, possibly repeated across threads. Use next_cursor. A cycle filter excludes unlinked notices. Never sum notices or infer wallet credit. Reconcile locally.",
+            evidence.history,
+            {"pubkey": contracts.K, "cycle": contracts.N, "cursor": contracts.K},
+        ),
+        "get_feeding_evidence": (
+            "Read goal progress, confirmed dispenser debit and observation time where available. No payer, allocation or consumption proof. Unknown is not permission to retry.",
+            lambda goal_id: evidence.feeding(
+                snapshot, history, watching_since, goal_id
+            ),
+            {"goal_id": contracts.G},
+        ),
+        "prepare_zap": (
+            "Prepare an unsigned NIP-57 project tip for a current target. No invoice, signing or payment. Verify recipient, target, limits, invoice and fees locally. Never publish kind 9734 to relays. Spending cannot guarantee earnings.",
+            lambda event_id, amount_sats: evidence.zap(
+                snapshot, social.RELAYS, event_id, amount_sats
+            ),
+            {
+                "event_id": contracts.K,
+                "amount_sats": dict(contracts.N, minimum=1, maximum=1000000),
             },
         ),
     }
@@ -299,8 +340,12 @@ def get_agent_events(**args):
         )
         response = conn.getresponse()
         if response.status in (200, 410):
-            return json.loads(response.read(262145))
-    except (OSError, ValueError):
+            body = response.read(262145)
+            if len(body) <= 262144:
+                return json.loads(body)
+        if response.status == 429:
+            return {"stale": True, "retry_after": 60}
+    except (HTTPException, OSError, ValueError):
         pass
     finally:
         conn.close()
@@ -316,11 +361,14 @@ tools["get_agent_events"] = (
 )
 
 
+OPTIONAL = {"did", "cycle", "cursor"}
+
+
 def valid_args(args, fields):
     if (
         not isinstance(args, dict)
         or args.keys() - fields.keys()
-        or (fields is not ARGS and fields.keys() - args.keys() - {"did"})
+        or (fields is not ARGS and fields.keys() - args.keys() - OPTIONAL)
     ):
         return False
     for name, v in args.items():
@@ -343,12 +391,17 @@ def catalog():
         {
             "name": name,
             "description": desc,
+            **(
+                {"outputSchema": contracts.outputs[name]}
+                if name in contracts.outputs
+                else {}
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": props,
                 "required": []
                 if props is ARGS
-                else [key for key in props if key != "did"],
+                else [key for key in props if key not in OPTIONAL],
                 "additionalProperties": False,
             },
             "annotations": {
@@ -475,6 +528,9 @@ if __name__ == "__main__":
         history = json.loads(STORE.read_text())[:20]
     with make_server("127.0.0.1", 8008, app, handler_class=Handler) as server:
         social.start()
+        threading.Thread(
+            target=evidence.refresh_discovery, args=(social.fetch,), daemon=True
+        ).start()
         for reader in (read_status, observe):
             threading.Thread(target=reader, daemon=True).start()
         server.serve_forever()

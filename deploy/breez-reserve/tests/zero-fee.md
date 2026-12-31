@@ -21,6 +21,7 @@ run each in a separate offline process.
 ```sh
 PYTHONPATH="$PATCHED" "$PYTHON" -B zero_fee_acceptance.py
 PYTHONPATH="$PATCHED" "$PYTHON" -B zero_fee_acceptance.py --sponsor
+PYTHONPATH="$PATCHED" "$PYTHON" -B sponsored_groups.py
 ```
 
 The test constructs a new temporary directory and random test identities.
@@ -44,6 +45,13 @@ should be retained.
   checks backing before and after conversion. This case uses one fee-bearing
   keyset and one zero-fee keyset. It does not qualify mixing two positive
   rates or changing historical keyset terms.
+- The third process separates two different synthetic legacy keysets.
+  It rejects a mixed batch, a repeated input and insufficient sponsorship
+  before consuming any proof. Each swap uses only one old keyset and
+  the zero-rate pool. It recovers both lost replies, spends both sats
+  from the new set and verifies 2 sats outstanding plus 2 sats in fees
+  against 4 sats of backing. The sponsor pays for each separately rounded
+  operation. Budget for that difference before promising reimbursement.
 
 The sponsor and owner are separate test signers inside one trusted harness.
 A real subsidy would also require a funded budget, authorization that binds

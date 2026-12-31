@@ -52,3 +52,78 @@ A zero rate applies to all users of the new keyset, including its use on
 other routes. Review lost mint revenue and preserve external routing and
 service pricing separately. This experiment changes no runtime policy and
 provides no evidence of an inbound invoice exclusion operation.
+
+## Can an ordinary public invoice have one winner?
+
+**Blocked for the pinned reserve.** The missing operation would decide
+between external settlement and permanent exclusion of external settlement,
+including in-flight parts. Both outcomes must survive a lost reply and be
+queryable by the original invoice and operation. No such wallet guarantee
+was found. Keep the project invoice guard in place.
+
+| Question | Source at the reviewed pin | Finding |
+| --- | --- | --- |
+| Can the caller supply a preimage? | [SDK receive](https://github.com/breez/spark-sdk/blob/5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d/crates/breez-sdk/core/src/sdk/payments/receive.rs#L440-L480) and [receive guide](https://sdk-doc-spark.breez.technology/guide/receive_payment.html) | Yes. The public receive method uses a memo. The preimage and hash-only options are mutually exclusive. Both suppress the direct Spark address. |
+| Can the lower layer bind a description hash? | [Invoice construction](https://github.com/breez/spark-sdk/blob/5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d/crates/spark/src/services/lightning.rs#L483-L571) | Yes. Signer and caller modes provide preimage shares. Hash-only mode withholds shares. The receive path validates the returned invoice. A supplied secret still needs durable custody and does not prevent a claim by the external route. |
+| What does this project use? | [Bridge patch](../wallet/spark.patch) and [provider](../wallet/src/provider.rs) | Signer-generated preimage, exact description hash when requested, no Spark preference, reference lookup and completed receive checks with a matching proof. Polling can process a transfer. A direct Spark transfer would move value without supplying the Lightning proof. |
+| Who can cancel? | [SSP worker](https://github.com/breez/spark-sdk/blob/5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d/crates/spark-service-provider/sspd/src/lightning/receive.rs#L760-L770) and [LDK call](https://github.com/breez/spark-sdk/blob/5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d/crates/spark-service-provider/sspd/src/lightning/ldk.rs#L606-L621) | The provider's worker can fail a held invoice and assess a failed RPC from node state. Its internal node API gives the wallet no such guarantee. |
+| Can the wallet exclude and recover? | [GraphQL](https://github.com/breez/spark-sdk/blob/5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d/crates/spark/schema/spark.graphql#L802-L861) and [transfer identity](https://github.com/breez/spark-sdk/blob/5bb1ca5229cd4d6d4e8cf66dfe9d01224db6cd2d/crates/spark/protos/spark/spark.proto#L1686-L1701) | Unverified. The wallet can request a receive or send. Transfer cancellation can coexist with another transfer for the same hash. An outgoing failure, a canceled transfer or a missing transfer ID cannot certify inbound exclusion. |
+
+Run these separately in the disconnected workspace above. Use an unmodified
+SDK source tree at the [pinned revision](../wallet/prepare-spark.sh).
+The first test checks the nine cited source inputs against upstream Git
+blob IDs and six project inputs by SHA256. It checks a limited surface.
+It cannot attest provider behavior or a deployed version.
+
+```sh
+"$PYTHON" -B provider_surface.py "$SDK_SOURCE"
+PYTHONPATH="$PATCHED" "$PYTHON" -B invoice_exclusion.py
+```
+
+The second command uses Unix child exits and fresh connections across an
+order book, an inbox, the actual test mint and a **fictional** provider.
+It assumes the provider can atomically exclude all other payers for one
+operation. Signed regtest invoices bind the payment hash, network, amount,
+expiry and committed ordinary metadata or a signed kind 9734 request. The
+test binds a separate immutable recipient route and preselected locked
+outputs. At creation the invoice and quote expiries must match. On reopen
+Nutshell 0.22.1 omits the separate quote expiry, so the test verifies the
+signed request against the original admission again.
+
+```text
+one reservation -> one submitted intent -> authoritative lookup
+  unknown   -> retain inputs and query only
+  external  -> claim the funded quote once, then release unspent inputs
+  excluded  -> swap into the exact locked outputs, keep the quote unpaid
+              -> restore and verify the original outputs and spent inputs
+              -> acknowledge one inbox entry -> proof for the winning caller
+recipient   -> save claim plan -> redeem -> restore -> available once
+```
+
+The experiment tests both directions for 1, 21 and 100 sats, an external
+winner, an unknown outcome followed by a late external payment, and a
+two-thread race where either answer is valid. It loses provider, mint,
+delivery and collection replies. It checks direct proof recovery by the
+winner, refusal for another caller, zero fees and one redemption per
+receipt. An anomalous extra reserve credit remains in suspense for
+reconciliation. Provider calls and value dispatches are separate counts.
+The payment hash and proof never appear in output.
+
+There is no cross-store transaction. The experiment assumes one honest
+wallet writer, stable mock identities, committed records and a recoverable
+blinding plan. It demonstrates process recovery between committed steps.
+It cannot guarantee that a sender will not spend the inputs through another
+writer before exclusion, prevent an independent external claimant in a
+different store or recover a missing admission. A real implementation
+would need issuer-enforced reservations, a unique decision covering the
+ordinary claimant as well, a durable entitlement, authenticated recovery
+and a durable status query before delivering a proof. Late unexplained
+inflows require reconciliation even when an invoice was already credited.
+
+A provider extension would need an idempotent inbound decision and proof
+custody with replayable lookup. Test a payment in flight, partial HTLCs,
+lost responses, provider restart, delayed new routes and replacement
+transfers. An alternative controlled invoice backend needs separate
+approval for node custody, liquidity, availability, recovery and reserve
+accounting. Keep existing invoices with their original backend through
+settlement. Neither option is enabled by these tests.

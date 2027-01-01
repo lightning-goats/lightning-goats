@@ -61,6 +61,51 @@ other routes. Review lost mint revenue and preserve external routing and
 service pricing separately. This experiment changes no runtime policy and
 provides no evidence of an inbound invoice exclusion operation.
 
+## Mixed-keyset accounting
+
+[NUT-02](https://cashubtc.github.io/nuts/legacy/02/) rounds the sum of
+input rates once per transaction. Rounding again for each keyset can
+overstate earned fees. For example, one proof each at 1, 100, 200 and
+0 parts per thousand costs 1 sat. The old counters recorded 3 sats.
+After swapping 4 sats for 3, the backing check would then require 6 sats
+even though all 4 were still present.
+
+The mint now passes the charged amount to the same database writer for
+swaps and settled melts. It allocates each keyset its whole units, then
+awards the remaining units by descending fractional remainder, breaking
+ties by ascending keyset ID. This is a local accounting convention. The
+example records 0, 0, 1 and 0 sats respectively, independent of proof
+order. The writer checks the aggregate against the original proof rates
+and rejects inconsistent caller-supplied breakdowns before posting.
+
+Use the disposable setup above. From this directory run each case in a
+fresh process. The collector import supplies only the test output builder.
+
+```sh
+for scenario in arithmetic swap melt pending; do
+    PYTHONPATH="$PATCHED:$(pwd)/../collector" "$PYTHON" -B input_fee_acceptance.py "$scenario" || exit 1
+done
+```
+
+- The arithmetic check covers repeated proofs from a keyset, equal
+  remainders, rates above 1,000, fee-free inputs and legacy breakdowns.
+- The swap restores the original recipient lock, refuses a wrong owner and
+  both replays, and checks that a real shortfall in the fixture still fails.
+  Only the earned sat can become a new locked operator output.
+- The two simulated melts each spend 5 sats of inputs. One sat covers the
+  invoice, one the routing cost and one the input fee. The unused 2 sats
+  return as [change](https://cashubtc.github.io/nuts/legacy/08/).
+  The delayed case loses the dispatch response, rejects a stale attempt,
+  an obsolete lease and an incorrect fee map, then interrupts the database
+  transaction after the fee update. Two competing status lookups after
+  reopening must leave a single charge and the original change.
+
+Only new postings use this split. No existing counter, keyset rate,
+wallet price, reserve policy or watchdog limit is changed. Historical
+reconciliation would require independent evidence of the inputs, charges,
+postings and prior conversions. Do not infer past earnings or adjust
+balances from these experiments.
+
 ## Can an ordinary public invoice have one winner?
 
 **Blocked for the pinned reserve.** The missing operation would decide

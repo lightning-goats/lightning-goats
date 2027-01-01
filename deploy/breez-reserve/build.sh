@@ -46,6 +46,9 @@ install -m 0644 "$here/mint/lg_mint.py" "$build/nutshell/lg_mint.py"
     PYTHONPATH="$build/nutshell" .venv/bin/python "$here/tests/direct_operator_acceptance.py"
     PYTHONPATH="$build/nutshell" bash "$here/tests/direct_worker_acceptance.sh" .venv/bin/python
     PYTHONPATH="$build/nutshell" .venv/bin/python "$here/tests/watchdog_acceptance.py"
+    for scenario in arithmetic swap melt pending; do
+        PYTHONPATH="$build/nutshell:$here/collector" .venv/bin/python -B "$here/tests/input_fee_acceptance.py" "$scenario"
+    done
     PYTHONPATH="$build/nutshell:$build/nutshell/cashu/lightning:$here/collector" .venv/bin/python "$here/tests/fee_conversion_acceptance.py"
     PYTHONPATH="$build/nutshell:$here/collector" .venv/bin/python "$here/tests/fee_http_acceptance.py"
 )

@@ -9,10 +9,91 @@ index b735d81..2258c92 100644
  from .clnrest import CLNRestWallet  # noqa: F401
  from .fake import FakeWallet  # noqa: F401
 diff --git a/cashu/mint/db/write.py b/cashu/mint/db/write.py
-index 4a19ed4..5d9bdbb 100644
+index 4a19ed4..74d86ba 100644
 --- a/cashu/mint/db/write.py
 +++ b/cashu/mint/db/write.py
-@@ -211,7 +211,9 @@ class DbWriteHelper:
+@@ -14,6 +14,7 @@ from ...core.base import (
+     Proof,
+     ProofSpentState,
+     ProofState,
++    Unit,
+ )
+ from ...core.db import Connection, Database, LockOptions
+ from ...core.errors import (
+@@ -30,6 +31,55 @@ from ..events.events import LedgerEventManager
+ from .read import DbReadHelper
+
+
++def _input_fees_by_keyset(
++    proofs: List[Proof],
++    keysets: Dict[str, MintKeyset],
++    charged: Optional[int],
++    supplied: Optional[Dict[str, int]],
++) -> Dict[str, int]:
++    """Apportion one transaction fee. Never round each keyset up separately."""
++    units = {keysets[p.id].unit for p in proofs}
++    if units == {Unit.auth} and charged is None and supplied is None:
++        return {}  # Blind auth tokens have no input fee.
++    if len(units) != 1 or Unit.auth in units:
++        raise TransactionError("invalid input fee units")
++
++    # A legacy DB caller can supply a breakdown instead of the total.
++    # Verify both its total and its exact attribution before changing balances.
++    if supplied is not None and (
++        not isinstance(supplied, dict)
++        or any(type(fee) is not int or fee < 0 for fee in supplied.values())
++    ):
++        raise TransactionError("invalid keyset fee")
++    if charged is None:
++        charged = sum((supplied or {}).values())
++
++    ppk: Dict[str, int] = {}
++    for proof in proofs:
++        rate = keysets[proof.id].input_fee_ppk
++        if type(rate) is not int or rate < 0:
++            raise TransactionError("invalid input fee rate")
++        ppk[proof.id] = ppk.get(proof.id, 0) + rate
++    if type(charged) is not int or charged != (sum(ppk.values()) + 999) // 1000:
++        raise TransactionError("input fee differs from aggregate charge")
++
++    # Assign whole units first. Break equal remainders by immutable ID so
++    # proof order and the DB order on recovery cannot affect the counters.
++    fees = {k: ppk[k] // 1000 for k in sorted(ppk)}
++    remaining = charged - sum(fees.values())
++    if remaining:
++        ranked = sorted(ppk, key=lambda k: (-(ppk[k] % 1000), k))
++        for key in ranked[:remaining]:
++            fees[key] += 1
++    if sum(fees.values()) != charged:
++        raise TransactionError("failed to allocate the input fee")
++    # Fee-free legacy calls can omit the map or pass an empty one.
++    if supplied is not None and supplied != fees:
++        if charged != 0 or supplied != {}:
++            raise TransactionError("inconsistent keyset fee allocation")
++    return fees
++
++
+ def _uuid7() -> str:
+     """Time-ordered UUID (RFC 9562, version 7) using the stdlib only."""
+     timestamp_ms = time.time_ns() // 1_000_000
+@@ -175,6 +225,8 @@ class DbWriteHelper:
+         keyset_fees: Optional[Dict[str, int]] = None,
+         conn: Optional[Connection] = None,
+         emit_events: bool = True,
++        *,
++        input_fee: Optional[int] = None,
+     ) -> None:
+         """Atomically convert pending proofs into spent proofs.
+
+@@ -189,6 +241,7 @@ class DbWriteHelper:
+                 keysets=keysets,
+                 quote_id=quote_id,
+                 keyset_fees=keyset_fees,
++                input_fee=input_fee,
+                 conn=conn,
+                 emit_events=emit_events,
+             )
+@@ -211,7 +264,9 @@ class DbWriteHelper:
          if pending_proofs:
              raise ProofsArePendingError()
  
@@ -23,7 +104,7 @@ index 4a19ed4..5d9bdbb 100644
          """Sets the mint quote as pending.
  
          Args:
-@@ -219,6 +221,7 @@ class DbWriteHelper:
+@@ -219,6 +274,7 @@ class DbWriteHelper:
          """
          quote: Union[MintQuote, None] = None
          async with self.db.get_connection(
@@ -31,7 +112,7 @@ index 4a19ed4..5d9bdbb 100644
              locks=[
                  LockOptions(
                      table="mint_quotes",
-@@ -249,7 +252,9 @@ class DbWriteHelper:
+@@ -249,7 +305,9 @@ class DbWriteHelper:
              raise TransactionError("Mint quote not found.")
          return quote
  
@@ -42,7 +123,7 @@ index 4a19ed4..5d9bdbb 100644
          """Sets multiple mint quotes as pending.
  
          Args:
-@@ -269,6 +274,7 @@ class DbWriteHelper:
+@@ -269,6 +327,7 @@ class DbWriteHelper:
          )
  
          async with self.db.get_connection(
@@ -50,8 +131,30 @@ index 4a19ed4..5d9bdbb 100644
              locks=[
                  LockOptions(
                      table="mint_quotes",
+@@ -814,6 +873,8 @@ class DbWriteHelper:
+         keyset_fees: Optional[Dict[str, int]] = None,
+         conn: Optional[Connection] = None,
+         emit_events: bool = True,
++        *,
++        input_fee: Optional[int] = None,
+     ) -> None:
+         """Invalidates proofs (spends them) and updates keyset balances and fees.
+
+@@ -821,9 +882,11 @@ class DbWriteHelper:
+             proofs (List[Proof]): Proofs to invalidate.
+             keysets (Dict[str, MintKeyset]): Keysets to update.
+             quote_id (Optional[str]): Melt quote ID if applicable.
+-            keyset_fees (Optional[Dict[str, int]]): Fees paid per keyset.
++            keyset_fees: Optional legacy allocation to verify.
++            input_fee: Aggregate charge from the transaction equation.
+             conn (Optional[Connection]): Database connection.
+         """
++        keyset_fees = _input_fees_by_keyset(proofs, keysets, input_fee, keyset_fees)
+         async with self.db.get_connection(conn) as conn:
+             amounts_by_keyset: Dict[str, int] = {}
+             for proof in proofs:
 diff --git a/cashu/mint/ledger.py b/cashu/mint/ledger.py
-index 15e96e6..973947b 100644
+index 15e96e6..aa62c9f 100644
 --- a/cashu/mint/ledger.py
 +++ b/cashu/mint/ledger.py
 @@ -69,6 +69,7 @@ from ..lightning.base import (
@@ -62,7 +165,42 @@ index 15e96e6..973947b 100644
  from ..mint.crud import LedgerCrudSqlite
  from .conditions import LedgerSpendingConditions
  from .db.lease import maintain_melt_lease
-@@ -639,7 +640,10 @@ class Ledger(
+@@ -460,11 +461,10 @@ class Ledger(
+                 signed=False,
+                 conn=conn,
+             )
++            input_fee = self.get_fees_for_proofs(settled_proofs)
+             if melt_outputs:
+                 fee_reserve_provided = (
+-                    sum_proofs(settled_proofs)
+-                    - melt_quote.amount
+-                    - self.get_fees_for_proofs(settled_proofs)
++                    sum_proofs(settled_proofs) - melt_quote.amount - input_fee
+                 )
+                 melt_quote.change = await self._generate_change_promises(
+                     fee_provided=fee_reserve_provided,
+@@ -475,19 +475,11 @@ class Ledger(
+                     conn=conn,
+                 )
+
+-            proofs_by_keyset: Dict[str, List[Proof]] = {}
+-            for proof in settled_proofs:
+-                proofs_by_keyset.setdefault(proof.id, []).append(proof)
+-            keyset_fees = {
+-                keyset_id: self.get_fees_for_proofs(keyset_proofs)
+-                for keyset_id, keyset_proofs in proofs_by_keyset.items()
+-            }
+-
+             await self.db_write.finalize_pending_proofs(
+                 proofs=settled_proofs,
+                 keysets=self.keysets,
+                 quote_id=quote_id,
+-                keyset_fees=keyset_fees,
++                input_fee=input_fee,
+                 conn=conn,
+                 emit_events=False,
+             )
+@@ -639,7 +631,10 @@ class Ledger(
  
      # ------- TRANSACTIONS -------
  
@@ -74,7 +212,7 @@ index 15e96e6..973947b 100644
          """Creates a mint quote and stores it in the database.
  
          Args:
-@@ -652,6 +656,15 @@ class Ledger(
+@@ -652,6 +647,15 @@ class Ledger(
              MintQuote: Mint quote object.
          """
          logger.trace("called request_mint")
@@ -90,7 +228,7 @@ index 15e96e6..973947b 100644
          if not quote_request.amount > 0:
              raise TransactionError("amount must be positive")
          if (
-@@ -682,12 +695,19 @@ class Ledger(
+@@ -682,12 +686,19 @@ class Ledger(
                  raise NotAllowedError("Mint has reached maximum balance.")
  
          logger.trace(f"requesting invoice for {unit.str(quote_request.amount)}")
@@ -116,7 +254,7 @@ index 15e96e6..973947b 100644
          logger.trace(
              f"got invoice {invoice_response.payment_request} with checking id"
              f" {invoice_response.checking_id}"
-@@ -722,13 +742,13 @@ class Ledger(
+@@ -722,13 +733,13 @@ class Ledger(
  
          now = int(time.time())
          expiry = None
@@ -132,7 +270,7 @@ index 15e96e6..973947b 100644
              method=method.name,
              request=request,
              checking_id=invoice_response.checking_id,
-@@ -875,27 +895,22 @@ class Ledger(
+@@ -875,27 +886,22 @@ class Ledger(
              bolt11.decode(quote.request), Amount(Unit[quote.unit], quote.amount)
          )
  
@@ -172,7 +310,7 @@ index 15e96e6..973947b 100644
  
          return promises
  
-@@ -1002,34 +1017,30 @@ class Ledger(
+@@ -1002,34 +1008,30 @@ class Ledger(
              if not self._verify_mint_quote_witness(quote, payload.outputs, sig):
                  raise QuoteSignatureInvalidError()
  
@@ -224,7 +362,7 @@ index 15e96e6..973947b 100644
      def create_internal_melt_quote(
          self, mint_quote: MintQuote, melt_quote: PostMeltQuoteRequest
      ) -> PaymentQuoteResponse:
-@@ -1132,6 +1143,8 @@ class Ledger(
+@@ -1132,6 +1134,8 @@ class Ledger(
          # and therefore respond with internal transaction fees (0 for now)
          mint_quote = await self.crud.get_mint_quote(request=request, db=self.db)
          if mint_quote and mint_quote.unit == melt_quote.unit:
@@ -233,6 +371,26 @@ index 15e96e6..973947b 100644
              # check if the melt quote is partial and error if it is.
              # it's just not possible to handle this case
              if melt_quote.is_mpp:
+@@ -1782,18 +1786,10 @@ class Ledger(
+             ) as conn:
+                 await self._store_blinded_messages(outputs, keyset=keyset, conn=conn)
+
+-                # Calculate fees
+-                proofs_by_keyset: Dict[str, List[Proof]] = {}
+-                for p in proofs:
+-                    proofs_by_keyset.setdefault(p.id, []).append(p)
+-                keyset_fees = {}
+-                for keyset_id, keyset_proofs in proofs_by_keyset.items():
+-                    keyset_fees[keyset_id] = self.get_fees_for_proofs(keyset_proofs)
+-
+                 await self.db_write.finalize_pending_proofs(
+                     proofs=proofs,
+                     keysets=self.keysets,
+-                    keyset_fees=keyset_fees,
++                    input_fee=self.get_fees_for_proofs(proofs),
+                     conn=conn,
+                 )
+                 promises = await self._sign_blinded_messages(outputs, conn)
 diff --git a/cashu/mint/watchdog.py b/cashu/mint/watchdog.py
 --- a/cashu/mint/watchdog.py
 +++ b/cashu/mint/watchdog.py

@@ -27,7 +27,7 @@ BRIDGE_SHA256 = {
     "wallet/spark.patch": "f67c4c1dfbe036e1809cd6fbe4f1be0f301f6db6e6e7f8ebfcd0b76c67839f9c",
     "wallet/lock.patch": "401083ce850cbebc8b5af5634c796da2f9bbcf144889351cd922c4ab762aa71a",
     "mint/adapter.py": "372d92dfefd477a445d28a4dc97f4c364eaaf86eb0a25587315a0d9ade095f36",
-    "mint/nutshell.patch": "063418c29ac8139a8616fdf3e02137d40a477799d27c7a7de3bd3f66db06af37",
+    "mint/nutshell.patch": "4af905b9877090293c7cd77885a460ee150d0ff47cdc438ea0a9f89afb292cf1",
 }
 
 

@@ -82,7 +82,7 @@ Use the disposable setup above. From this directory run each case in a
 fresh process. The collector import supplies only the test output builder.
 
 ```sh
-for scenario in arithmetic swap melt pending; do
+for scenario in arithmetic swap melt pending late; do
     PYTHONPATH="$PATCHED:$(pwd)/../collector" "$PYTHON" -B input_fee_acceptance.py "$scenario" || exit 1
 done
 ```
@@ -99,12 +99,23 @@ done
   an obsolete lease and an incorrect fee map, then interrupts the database
   transaction after the fee update. Two competing status lookups after
   reopening must leave a single charge and the original change.
+- The `late` case holds one pending reader until a different reader settles
+  that same attempt. Before the state check it made a fourth status request
+  against the simulated reserve. One dispatch and one fee posting were
+  observed even in the failing case. The current check refuses a recovery
+  lease for a state different from the observation that requested it.
+  The late reader can report pending. Two further cold reads must recover
+  the same paid result, matching change and fee without provider contact.
 
 Only new postings use this split. No existing counter, keyset rate,
 wallet price, reserve policy or watchdog limit is changed. Historical
 reconciliation would require independent evidence of the inputs, charges,
 postings and prior conversions. Do not infer past earnings or adjust
-balances from these experiments.
+balances from these experiments. The [offline comparison](fee-evidence.md)
+checks independent movement and posting evidence when it exists. Its
+synthetic cases cover overcounting, timing and offsetting errors. The
+swap and both melts also compare actual disposable wallet movements with
+counter deltas after restart.
 
 ## Can an ordinary public invoice have one winner?
 

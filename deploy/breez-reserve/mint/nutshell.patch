@@ -9,7 +9,7 @@ index b735d81..2258c92 100644
  from .clnrest import CLNRestWallet  # noqa: F401
  from .fake import FakeWallet  # noqa: F401
 diff --git a/cashu/mint/db/write.py b/cashu/mint/db/write.py
-index 4a19ed4..74d86ba 100644
+index 4a19ed4..419a350 100644
 --- a/cashu/mint/db/write.py
 +++ b/cashu/mint/db/write.py
 @@ -14,6 +14,7 @@ from ...core.base import (
@@ -131,7 +131,19 @@ index 4a19ed4..74d86ba 100644
              locks=[
                  LockOptions(
                      table="mint_quotes",
-@@ -814,6 +873,8 @@ class DbWriteHelper:
+@@ -708,7 +767,10 @@ class DbWriteHelper:
+             )
+             if not current or current.attempt != quote.attempt:
+                 return None
+-            if not (current.pending or current.paid):
++            # A pending reader must not take a lease for the paid recovery
++            # path after another worker settled the same attempt. Leave a
++            # stale observation pending until the next authoritative read.
++            if current.state != quote.state or not (current.pending or current.paid):
+                 return None
+             if await self.melt_lease_valid(current, conn):
+                 return None
+@@ -814,6 +876,8 @@ class DbWriteHelper:
          keyset_fees: Optional[Dict[str, int]] = None,
          conn: Optional[Connection] = None,
          emit_events: bool = True,
@@ -140,7 +152,7 @@ index 4a19ed4..74d86ba 100644
      ) -> None:
          """Invalidates proofs (spends them) and updates keyset balances and fees.
 
-@@ -821,9 +882,11 @@ class DbWriteHelper:
+@@ -821,9 +885,11 @@ class DbWriteHelper:
              proofs (List[Proof]): Proofs to invalidate.
              keysets (Dict[str, MintKeyset]): Keysets to update.
              quote_id (Optional[str]): Melt quote ID if applicable.

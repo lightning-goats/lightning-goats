@@ -35,6 +35,9 @@ use crate::{
 #[path = "payout_bridge_tests.rs"]
 mod payout_bridge_tests;
 
+#[path = "first_reward_tests.rs"]
+mod first_reward_tests;
+
 #[path = "reward_cutover_tests.rs"]
 mod reward_cutover_tests;
 

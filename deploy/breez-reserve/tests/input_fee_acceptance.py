@@ -307,7 +307,32 @@ async def swap():
     print("PASS one earned sat converted once, original recovered, excess and changed retry refused")
 
 
-async def melt(delayed):
+async def late_reader(ledger, quote_id):
+    """Pause one status reader after observing PENDING, before acquiring its lease."""
+    read, release = asyncio.Event(), asyncio.Event()
+    claim = ledger.db_write.claim_melt_quote_lease
+
+    async def gated(quote):
+        if asyncio.current_task() is slow:
+            assert quote.pending
+            read.set()
+            await release.wait()
+        return await claim(quote)
+
+    with patch.object(ledger.db_write, "claim_melt_quote_lease", gated):
+        async with asyncio.timeout(12):
+            slow = asyncio.create_task(ledger.get_melt_quote(quote_id))
+            try:
+                await read.wait()
+                fast = await ledger.get_melt_quote(quote_id)
+                assert fast.paid
+            finally:
+                release.set()
+                other = await slow
+    return fast, other
+
+
+async def melt(delayed, ordered=False):
     from cashu.core.errors import InvoiceAlreadyPaidError, TransactionError
     from cashu.core.models import PostMeltQuoteRequest
 
@@ -359,9 +384,17 @@ async def melt(delayed):
         assert await totals(ledger) == (0, 0)
         assert await ledger.restore(blanks) == ([], [])
         assert reserve.calls["status"] == 2
-        recovered = await asyncio.gather(ledger.get_melt_quote(quote.quote),
-                                         ledger.get_melt_quote(quote.quote))
+        if ordered:
+            recovered = await late_reader(ledger, quote.quote)
+        else:
+            recovered = await asyncio.gather(ledger.get_melt_quote(quote.quote),
+                                             ledger.get_melt_quote(quote.quote))
+        print(f"RECOVERY paid observations={sum(q.paid for q in recovered)} "
+              f"status checks={reserve.calls['status']} dispatches={reserve.calls['dispatch']} "
+              f"posted input fee={(await totals(ledger))[1]}")
         assert any(q.paid for q in recovered) and reserve.calls["status"] == 3
+        if ordered:
+            assert recovered[1].pending
 
     # Two cold lookups must recover the very same preimage, change and fee entry.
     original = None
@@ -390,6 +423,8 @@ async def melt(delayed):
     with refuses(InvoiceAlreadyPaidError, "not unpaid"):
         await ledger.melt(proofs=inputs, quote=quote.quote)
     assert reserve.calls["dispatch"] == 1
+    if delayed:
+        assert reserve.calls["status"] == 3
     await posted(ledger, inputs, 2)
     await close_ledger(ledger)
     mode = "reconciled" if delayed else "immediate"
@@ -397,15 +432,15 @@ async def melt(delayed):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["arithmetic"], ["swap"], ["melt"], ["pending"]):
-        raise SystemExit("expected arithmetic, swap, melt or pending")
+    if sys.argv[1:] not in (["arithmetic"], ["swap"], ["melt"], ["pending"], ["late"]):
+        raise SystemExit("expected arithmetic, swap, melt, pending or late")
     try:
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
             isolate(Path(tmp), 1)
             if sys.argv[1] == "arithmetic":
                 arithmetic()
             else:
-                case = swap() if sys.argv[1] == "swap" else melt(sys.argv[1] == "pending")
+                case = swap() if sys.argv[1] == "swap" else melt(sys.argv[1] != "melt", sys.argv[1] == "late")
                 asyncio.run(bounded_polling(case))
     except Exception as exc:
         frames = traceback.extract_tb(exc.__traceback__, limit=48)

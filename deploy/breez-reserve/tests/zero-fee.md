@@ -104,7 +104,11 @@ Only new postings use this split. No existing counter, keyset rate,
 wallet price, reserve policy or watchdog limit is changed. Historical
 reconciliation would require independent evidence of the inputs, charges,
 postings and prior conversions. Do not infer past earnings or adjust
-balances from these experiments.
+balances from these experiments. The [offline comparison](fee-evidence.md)
+checks independent movement and posting evidence when it exists. Its
+synthetic cases cover overcounting, timing and offsetting errors. The
+swap and both melts also compare actual disposable wallet movements with
+counter deltas after restart.
 
 ## Can an ordinary public invoice have one winner?
 

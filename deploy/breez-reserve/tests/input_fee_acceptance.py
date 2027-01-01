@@ -16,6 +16,7 @@ from uuid import uuid4
 import bolt11
 from coincurve import PrivateKey
 
+from reconcile_input_fees import charges, compare
 from zero_fee_acceptance import (
     FundingFixture, blind, bounded_polling, check_states, close_ledger, fund,
     isolate, open_ledger, signed, totals, unblind,
@@ -54,6 +55,10 @@ def arithmetic():
             assert charged == -(-sum(raw.values()) // 1000)
             fees = allocate(proofs, keys, charged, None)
             assert sum(fees.values()) == charged and fees.keys() == raw.keys()
+            by_key = dict(zip(keys, counts, strict=True))
+            expected, split, _ = charges([keys[k].input_fee_ppk for k in sorted(keys)],
+                                          [by_key[k] for k in sorted(keys)])
+            assert expected == charged and split == [fees.get(k, 0) for k in sorted(keys)]
             assert allocate(proofs[::-1], keys, charged, None) == fees
             assert allocate(proofs, keys, None, fees) == fees
             up, down = [], []
@@ -157,7 +162,54 @@ async def posted(ledger, inputs, liability):
         assert fees.amount == expected
 
 
-async def convert(ledger, reserve):
+class Window:
+    """Compare wallet value movements to observed counter deltas in this fresh issuer only."""
+
+    def __init__(self, ledger, inputs):
+        self.keys = sorted({p.id for p in inputs})
+        self.rates = [ledger.keysets[k].input_fee_ppk for k in self.keys]
+        self.start = dict(fees_sat=[0] * len(self.keys), conversions_sat=0, expenses_sat=0)
+        self.last = self.start["fees_sat"]
+        self.events = []
+        self.journal = []
+
+    async def balances(self, ledger):
+        return [(await ledger.crud.get_balance(keyset=ledger.keysets[k], db=ledger.db))[1].amount
+                for k in self.keys]
+
+    async def spend(self, ledger, proofs, outputs, principal=0, routing=0):
+        seq = len(self.events) + 1
+        common = dict(seq=seq, ref=seq, kind="melt" if principal else "swap")
+        counts = [sum(p.id == k for p in proofs) for k in self.keys]
+        assert sum(counts) == len(proofs)
+        self.events.append(dict(**common, counts=counts, inputs_sat=sum(p.amount for p in proofs),
+                                outputs_sat=sum(p.amount for p in outputs), principal_sat=principal,
+                                routing_sat=routing))
+        fees = await self.balances(ledger)
+        self.journal.append(dict(**common, posted_sat=[b - a for a, b in zip(self.last, fees, strict=True)]))
+        self.last = fees
+
+    async def check(self, ledger, converted=0):
+        booked = 0
+        if converted:
+            from cashu.lightning.goats_fee_conversion import converted_sat
+            async with ledger.db.connect() as conn:
+                booked = await converted_sat(conn)
+            seq = len(self.events) + 1
+            common = dict(seq=seq, ref=seq, kind="conversion")
+            self.events.append(dict(**common, amount_sat=converted))
+            self.journal.append(dict(**common, amount_sat=booked))
+        header = dict(version=1, window=1, count=len(self.events), unit="sat", rates_ppk=self.rates)
+        end = dict(fees_sat=await self.balances(ledger), conversions_sat=booked, expenses_sat=0)
+        report = compare(dict(**header, events=self.events),
+                         dict(**header, events=self.journal, opening=self.start, closing=end))
+        assert report["result"] == "matched_window" and report["mixed"] == 1
+        assert report["expected_input_sat"] == report["observed_input_sat"] == report["posted_input_sat"] == 1
+        assert report["conversions_sat"] == converted and report["routing_sat"] == 1 - converted
+        print("PASS wallet movements, per-keyset counters, routing and prior conversions agree")
+
+
+async def convert(ledger, reserve, window):
     """Only the single earned sat can become a new operator liability."""
     from cashu.core.base import Method, Unit
     from cashu.lightning.goats_fee_conversion import issue_conversion, recover_material
@@ -192,6 +244,7 @@ async def convert(ledger, reserve):
     with refuses(ValueError, "insufficient reconciled"):
         await issue(prepare_outputs(1, keyset, recipient=recipient), str(uuid4()))
     assert await totals(ledger) == (4, 1) and reserve.balance == 4
+    await window.check(ledger, sum(s.amount for s in first))
     await check_sample(ledger, ledger.backends[Method.bolt11][Unit.sat], Unit.sat)
     await close_ledger(ledger)
 
@@ -203,6 +256,7 @@ async def swap():
 
     reserve = FundingFixture()
     ledger, inputs = await funded(reserve, 1)
+    window = Window(ledger, inputs)
 
     async def sample():
         await check_sample(ledger, ledger.backends[Method.bolt11][Unit.sat], Unit.sat)
@@ -221,6 +275,7 @@ async def swap():
     restored, sigs = await ledger.restore(outputs)
     assert restored == outputs
     locked = unblind(ledger, restored, factors, sigs)
+    await window.spend(ledger, inputs, locked)
     redeem, material = blind(ledger, 3)
     with refuses(TransactionError, "signature threshold not met"):
         await ledger.swap(proofs=signed(locked, PrivateKey()), outputs=redeem)
@@ -231,6 +286,7 @@ async def swap():
     restored, sigs = await ledger.restore(redeem)
     assert restored == redeem
     credit = unblind(ledger, restored, material, sigs)
+    await window.spend(ledger, locked, credit)
     assert sum(p.amount for p in credit) == 3 and ledger.get_fees_for_proofs(credit) == 0
     await check_states(ledger, credit, "UNSPENT")
     await check_states(ledger, locked, "SPENT")
@@ -246,7 +302,7 @@ async def swap():
     assert reserve.calls - calls == {"balance": 2}
     await posted(ledger, inputs, 3)
     reserve.balance = 4
-    await convert(ledger, reserve)
+    await convert(ledger, reserve, window)
     print("PASS mixed swap, locked claim, 2 replays refused, full backing accepted, shortfall refused")
     print("PASS one earned sat converted once, original recovered, excess and changed retry refused")
 
@@ -257,6 +313,7 @@ async def melt(delayed):
 
     reserve = Reserve(delayed)
     ledger, inputs = await funded(reserve, 2)
+    window = Window(ledger, inputs)
     quote = await ledger.melt_quote(PostMeltQuoteRequest(unit="sat", request=reserve.invoice))
     assert quote.amount == 1 and quote.fee_reserve == 3
     blanks, factors = blind(ledger, 3)
@@ -328,6 +385,8 @@ async def melt(delayed):
         if original is not None:
             assert original == identity
         original = identity
+    await window.spend(ledger, inputs, change, result.amount, result.fee_paid)
+    await window.check(ledger)
     with refuses(InvoiceAlreadyPaidError, "not unpaid"):
         await ledger.melt(proofs=inputs, quote=quote.quote)
     assert reserve.calls["dispatch"] == 1

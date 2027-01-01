@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "inventory_sha256": "81ab0018609549130679b0575ca1b4069f5b6fa3576ef048ef9143343c20dd38",
+  "inventory_sha256": "de0250ff60ef8589422c1ed66eacddc30162ec99b73832f3c106d29734fc7a8e",
   "scope": "Exact archive-recorded upstream commits, reviewed release source matches and pinned SPDX texts for archive-declared licenses.",
   "packages": [
     {
